@@ -14,7 +14,9 @@
   const ITER = 600000;
   const IDLE_MS = 20 * 60 * 1000;
   const MODULES = [["queue", "Queue and tokens"], ["wallets", "Customer wallets"], ["commission", "Commission"], ["attendance", "Attendance"], ["leave", "Leave"]];
-  const KINDS = { new: "New activation", move: "Moved to a new PC", renew: "Renewal", upgrade: "More users, branches or modules" };
+  const KINDS = { new: "New activation", move: "Moved to a new PC", renew: "Renewal / AMC", upgrade: "More users or branches" };
+  const LIFETIME = "9999-12-31";
+  const AMC_DUE = 30;
   const $ = (id) => document.getElementById(id);
   const enc = new TextEncoder();
   const dec = new TextDecoder();
@@ -25,6 +27,8 @@
   let vault = null;
   let customers = [];
   let requests = [];
+  let trials = [];
+  let trialFilter = "active";
   let inboxCfg = null;
   let filter = "all";
   let view = "customers";
@@ -142,22 +146,31 @@
   function statusOf(a) {
     if (a.signError && a.signError.revision === (a.revision ?? 1)) return { key: "problem", label: "Problem" };
     if (!a.issued || (a.revision ?? 1) !== (a.issuedRevision ?? 1)) return { key: "pending", label: "Signing…" };
-    if (a.suspended) return { key: "suspended", label: "Suspended", left: days(today(), a.expiresAt) };
+    if (a.suspended) return { key: "suspended", label: "Suspended", left: a.lifetime ? null : days(today(), a.expiresAt) };
+    if (a.lifetime) return { key: "active", label: "Active", left: null };
     const left = days(today(), a.expiresAt);
     if (left < 0) return -left <= (a.graceDays ?? 7) ? { key: "grace", label: "In grace", left } : { key: "expired", label: "Expired", left };
     if (left <= 30) return { key: "expiring", label: "Expiring soon", left };
     return { key: "active", label: "Active", left };
   }
+  /** The AMC: none, active, due (last 30 days) or expired. */
+  function amcOf(a) {
+    if (!a.amcEnd) return { key: "none" };
+    const left = days(today(), a.amcEnd);
+    return { key: left < 0 ? "expired" : left <= AMC_DUE ? "due" : "active", left };
+  }
+  /** Live Client IDs: TPX-10001, TPX-10002 and on (older ones were TRXN-; numbers continue after them). Trial IDs are TRL-. */
+  const isTrialId = (code) => /^(demo|trl)-/i.test(String(code || ""));
   function nextClientId() {
     let max = 10000;
-    for (const c of customers) { const m = /^TRXN-(\d+)$/.exec(c.code); if (m) max = Math.max(max, Number(m[1])); }
-    return `TRXN-${max + 1}`;
+    for (const c of customers) { const m = /^(?:TPX|TRXN)-(\d+)$/i.exec(c.code); if (m) max = Math.max(max, Number(m[1])); }
+    return `TPX-${max + 1}`;
   }
 
   /* ---------- views ---------- */
   function show(v) {
-    for (const id of ["viewSetup", "viewLogin", "viewCustomers", "viewRequests"]) $(id).hidden = id !== v;
-    const inside = v === "viewCustomers" || v === "viewRequests";
+    for (const id of ["viewSetup", "viewLogin", "viewCustomers", "viewTrials", "viewRequests"]) $(id).hidden = id !== v;
+    const inside = v === "viewCustomers" || v === "viewTrials" || v === "viewRequests";
     $("barActions").hidden = !inside;
     $("nav").hidden = !inside;
   }
@@ -167,7 +180,7 @@
       if (b.dataset.view === v) b.setAttribute("aria-current", "page");
       else b.removeAttribute("aria-current");
     }
-    show(v === "requests" ? "viewRequests" : "viewCustomers");
+    show(v === "requests" ? "viewRequests" : v === "trials" ? "viewTrials" : "viewCustomers");
   }
   $("nav").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) go(b.dataset.view); });
 
@@ -179,9 +192,9 @@
     $("loginPw").focus();
   }
   function lock(msg) {
-    secrets = null; pw = null; customers = []; requests = [];
+    secrets = null; pw = null; customers = []; requests = []; trials = [];
     clearInterval(pollTimer);
-    $("rows").replaceChildren(); $("reqList").replaceChildren();
+    $("rows").replaceChildren(); $("reqList").replaceChildren(); $("trialRows").replaceChildren();
     closeDrawers();
     start().then(() => { if (msg) $("loginErr").textContent = msg; });
   }
@@ -238,7 +251,7 @@
     bumpIdle();
     await load();
     clearInterval(pollTimer);
-    pollTimer = setInterval(() => secrets && !document.hidden && loadRequests().then(renderRequests), 30000);
+    pollTimer = setInterval(() => secrets && !document.hidden && loadRequests().then(renderRequests), 20000);
   }
   async function load() {
     await Promise.all([loadCustomers(), loadInboxCfg()]);
@@ -270,35 +283,66 @@
     }
   }
 
-  const TABS = [["all", "All"], ["problem", "Problem"], ["active", "Active"], ["expiring", "Expiring soon"], ["grace", "In grace"], ["expired", "Expired"], ["suspended", "Suspended"], ["pending", "Signing"]];
+  const TABS = [["all", "All"], ["problem", "Problem"], ["lifetime", "Lifetime"], ["amcDue", "AMC due"], ["amcExpired", "AMC expired"], ["noAmc", "No AMC"], ["expiring", "Expiring soon"], ["grace", "In grace"], ["expired", "Expired"], ["suspended", "Suspended"], ["pending", "Signing"]];
+  /** Every filter a customer falls under (a customer can be Lifetime and AMC due at once). */
+  function keysOf(c) {
+    const st = statusOf(c.a).key, amc = amcOf(c.a).key;
+    const k = new Set(["all", st]);
+    if (c.a.lifetime) k.add("lifetime");
+    if (amc === "due") k.add("amcDue");
+    if (amc === "expired") k.add("amcExpired");
+    if (amc === "none") k.add("noAmc");
+    return k;
+  }
+  /** Summary tiles; each one is also a shortcut to its list. */
+  function renderStats(counts) {
+    const activeTrials = trials.filter((t) => trialState(t).key === "trial").length;
+    const tile = (v, l, tone, onclick, pressed) => el("button", { type: "button", class: `stat t-${tone}`, "aria-pressed": String(!!pressed), onclick }, el("span", { class: "v", text: String(v) }), el("span", { class: "l", text: l }));
+    const pick = (k) => () => { filter = filter === k ? "all" : k; render(); };
+    $("stats").replaceChildren(
+      tile(customers.length, "Customers", "blue", pick("all"), filter === "all"),
+      tile(counts.lifetime || 0, "Lifetime", "gold", pick("lifetime"), filter === "lifetime"),
+      tile(counts.amcDue || 0, `AMC due in ${AMC_DUE} days`, "warn", pick("amcDue"), filter === "amcDue"),
+      tile(counts.amcExpired || 0, "AMC expired", "bad", pick("amcExpired"), filter === "amcExpired"),
+      tile(activeTrials, "On trial", "blue", () => go("trials")));
+  }
   function render() {
-    const counts = { all: customers.length };
-    for (const c of customers) { const k = statusOf(c.a).key; counts[k] = (counts[k] || 0) + 1; }
+    const counts = {};
+    for (const c of customers) for (const k of keysOf(c)) counts[k] = (counts[k] || 0) + 1;
     if (filter !== "all" && !counts[filter]) filter = "all";
+    renderStats(counts);
     $("tabs").replaceChildren(...TABS.filter(([k]) => k === "all" || counts[k]).map(([k, label]) =>
       el("button", { type: "button", role: "tab", "aria-selected": String(filter === k), onclick: () => { filter = k; render(); } }, label, el("span", { class: "n", text: String(counts[k] || 0) }))));
     const q = $("search").value.trim().toLowerCase();
+    // Soonest date that needs attention first: the AMC end, or a dated licence's expiry.
+    const soon = (a) => [a.amcEnd, a.lifetime ? null : a.expiresAt].filter(Boolean).sort()[0] || LIFETIME;
     const shown = customers
-      .filter((c) => filter === "all" || statusOf(c.a).key === filter)
-      .filter((c) => !q || [c.a.licensee, c.code, c.a.phone, c.a.email, c.a.contact].some((x) => (x || "").toLowerCase().includes(q)))
-      .sort((x, y) => (x.a.expiresAt || "").localeCompare(y.a.expiresAt || ""));
+      .filter((c) => keysOf(c).has(filter))
+      .filter((c) => !q || [c.a.licensee, c.code, c.a.trialId, c.a.phone, c.a.email, c.a.contact].some((x) => (x || "").toLowerCase().includes(q)))
+      .sort((x, y) => soon(x.a).localeCompare(soon(y.a)));
     $("rows").replaceChildren(...shown.map(row));
     $("empty").hidden = shown.length > 0;
-    $("empty").textContent = customers.length ? "No customers match." : "No customers yet. New requests from TypX Pro appear under Requests.";
+    $("empty").textContent = customers.length ? "No customers match." : "No customers yet. Trials and requests from TypX Pro appear under Trials and Requests.";
   }
   function bar(key, pct) {
-    const f = el("div", { class: `fill s-${key}` });
+    const f = el("div", { class: `fill ${key}` });
     f.style.width = `${pct}%`; // through the style object: allowed by the page's security policy
     return f;
   }
   function lifeCell(a, st) {
-    const start = a.validFrom || a.issued || today();
-    const total = Math.max(1, days(start, a.expiresAt));
-    const pct = st.key === "pending" ? 0 : Math.max(0, Math.min(100, Math.round(((st.left ?? 0) / total) * 100)));
-    const leftText = st.key === "pending" ? "waiting for GitHub" : st.left >= 0 ? `${st.left} days left` : `${-st.left} days ago`;
+    if (a.lifetime) return el("span", { class: "badge-life", text: "Lifetime" });
+    if (st.key === "pending" && !a.issued) return el("span", { class: "dated", text: "Waiting for GitHub" });
+    return el("span", { class: "dated" }, `Until ${fmt(a.expiresAt)}`, el("small", { text: st.left == null ? "" : st.left >= 0 ? `${st.left} days left` : `${-st.left} days ago` }));
+  }
+  function amcCell(a) {
+    const m = amcOf(a);
+    if (m.key === "none") return el("span", { class: "no-amc", text: "No AMC" });
+    const total = Math.max(1, a.amcStart ? days(a.amcStart, a.amcEnd) : 365);
+    const pct = Math.max(0, Math.min(100, Math.round((Math.max(0, m.left) / total) * 100)));
+    const leftText = m.left >= 0 ? `${m.left} days left` : `ended ${-m.left} days ago`;
     return el("div", { class: "life" },
-      el("div", { class: "life-top" }, el("span", { class: "d", text: `Until ${fmt(a.expiresAt)}` }), el("span", { class: "left", text: leftText })),
-      el("div", { class: "track" }, bar(st.key, pct)));
+      el("div", { class: "life-top" }, el("span", { class: "d", text: `Until ${fmt(a.amcEnd)}` }), el("span", { class: `left a-${m.key}-text`, text: leftText })),
+      el("div", { class: "track" }, bar(`a-${m.key}`, pct)));
   }
   function row(c) {
     const a = c.a, st = statusOf(a);
@@ -307,11 +351,11 @@
       el("td", { class: "who" }, el("b", { text: a.licensee || "—" }), el("span", { class: "code", text: `${c.code} · ${a.edition === "premium" ? "Premium" : "Standard"}` })),
       el("td", {}, el("span", { class: `pill s-${st.key}`, text: st.label })),
       el("td", {}, lifeCell(a, st)),
+      el("td", {}, amcCell(a)),
       el("td", { class: "num", text: a.maxUsers ? String(a.maxUsers) : "Unlimited" }),
       el("td", { class: "num", text: a.maxBranches ? String(a.maxBranches) : "Unlimited" }),
-      el("td", { class: "mods-cell", text: modsText(a.modules) }),
       el("td", { class: "row-actions" },
-        el("button", { type: "button", onclick: stop(() => openDrawer("renew", c)) }, "Renew"), " ",
+        el("button", { type: "button", onclick: stop(() => openDrawer("amc", c)) }, "AMC"), " ",
         el("button", { type: "button", onclick: stop(() => openDrawer("change", c)) }, "Change")));
   }
   $("search").addEventListener("input", render);
@@ -325,12 +369,14 @@
     const link = (href, text) => (text ? el("a", { href, text }) : null);
     $("detBody").replaceChildren(
       el("dl", { class: "det-grid" },
-        item("Valid until", `${fmt(a.expiresAt)}${st.left != null ? ` (${st.left >= 0 ? `${st.left} days left` : `${-st.left} days ago`})` : ""}`),
+        item("Licence", a.lifetime ? "Lifetime" : `Until ${fmt(a.expiresAt)}${st.left != null ? ` (${st.left >= 0 ? `${st.left} days left` : `${-st.left} days ago`})` : ""}`),
+        item("AMC", a.amcEnd ? `${a.amcStart ? fmt(a.amcStart) + " to " : "Until "}${fmt(a.amcEnd)} (${amcOf(a).left >= 0 ? `${amcOf(a).left} days left` : `ended ${-amcOf(a).left} days ago`})` : "No AMC"),
         item("Edition", a.edition === "premium" ? "Premium" : "Standard"),
         item("Users", a.maxUsers ? String(a.maxUsers) : "Unlimited"),
         item("Branches", a.maxBranches ? String(a.maxBranches) : "Unlimited"),
         item("Modules", modsText(a.modules)),
-        item("Grace days", String(a.graceDays ?? 7)),
+        a.lifetime ? null : item("Grace days", String(a.graceDays ?? 7)),
+        a.trialId ? item("Trial ID", a.trialId) : null,
         item("Contact", a.contact),
         item("Mobile", link(`tel:${(a.phone || "").replace(/[^+0-9]/g, "")}`, a.phone)),
         item("Email", link(`mailto:${a.email || ""}`, a.email)),
@@ -341,7 +387,8 @@
       el("ol", { class: "history", id: "detHist" }, el("li", { class: "t", text: "Loading…" })));
     const btn = (label, fn, cls = "ghost") => el("button", { type: "button", class: cls, onclick: fn }, label);
     $("detActions").replaceChildren(
-      btn("Renew", () => openDrawer("renew", c), "primary"),
+      btn("Update AMC", () => openDrawer("amc", c), "primary"),
+      a.lifetime ? null : btn("Renew licence", () => openDrawer("renew", c)),
       btn("Change", () => openDrawer("change", c)),
       btn("Move to new PC", () => openDrawer("move", c)),
       btn("Copy key", () => copyKey(c)),
@@ -363,7 +410,7 @@
     toast("Licence key copied (for a customer without internet)");
   }
   async function setSuspended(c, on) {
-    if (!confirm(on ? `Suspend ${c.a.licensee}? Their TypX Pro turns read-only at its next online check (within a day, or at once when they open the Licence page).` : `Resume ${c.a.licensee}?`)) return;
+    if (!confirm(on ? `Suspend ${c.a.licensee}? Their TypX Pro turns read-only within about 5 minutes of the key being published.` : `Resume ${c.a.licensee}?`)) return;
     try {
       const fresh = await readFile(c.path);
       const cur = JSON.parse(fresh.text);
@@ -383,15 +430,30 @@
   $("quick").addEventListener("click", (e) => {
     const m = Number(e.target.dataset && e.target.dataset.add);
     if (!m) return;
-    const cur = editing && editing.c && editing.c.a.expiresAt;
+    const cur = editing && editing.c && !editing.c.a.lifetime && editing.c.a.expiresAt;
     $("fExp").value = addMonths(cur && cur > today() ? cur : today(), m);
   });
+  const dayBefore = (iso) => new Date(Date.parse(iso + "T00:00:00Z") - 864e5).toISOString().slice(0, 10);
+  const dayAfter = (iso) => new Date(Date.parse(iso + "T00:00:00Z") + 864e5).toISOString().slice(0, 10);
+  $("quickAmc").addEventListener("click", (e) => {
+    const k = e.target.dataset && e.target.dataset.amc;
+    if (!k) return;
+    if (k === "clear") { $("fAmcStart").value = ""; $("fAmcEnd").value = ""; return; }
+    if (k === "12") { const st = $("fAmcStart").value || today(); $("fAmcStart").value = st; $("fAmcEnd").value = dayBefore(addMonths(st, 12)); return; }
+    // Renew: the next year starts the day after the current end (or today when it ended more than a month ago).
+    const end = $("fAmcEnd").value;
+    const st = end && end >= addMonths(today(), -1) ? dayAfter(end) : today();
+    $("fAmcStart").value = st; $("fAmcEnd").value = dayBefore(addMonths(st, 12));
+  });
+  const syncTerm = () => { $("expWrap").hidden = $("graceWrap").hidden = $("fLifetime").checked; };
+  $("fLifetime").addEventListener("change", syncTerm);
+  $("fDated").addEventListener("change", syncTerm);
   $("fReq").addEventListener("input", () => {
     const r = parseRequest($("fReq").value);
     $("reqInfo").textContent = $("fReq").value.trim() ? (r ? `Company code ${r.c}, requested ${fmt(r.t)}` : "This is not a valid request code.") : "";
   });
 
-  /** mode: new | renew | change | move. req: an opened request from the inbox (fills the form). */
+  /** mode: new | renew | change | move | amc. req: an opened request or trial from the inbox (fills the form). */
   function openDrawer(mode, c = null, req = null) {
     $("detail").hidden = true;
     editing = { mode, c, req };
@@ -399,17 +461,21 @@
     $("issueBox").hidden = true;
     $("saveBtn").disabled = false;
     const name = c ? c.a.licensee : "";
-    $("drawerTitle").textContent = { new: "New activation", renew: `Renew ${name}`, change: `Change ${name}`, move: `Move ${name} to a new PC` }[mode];
-    $("saveBtn").textContent = { new: "Activate", renew: "Renew", change: "Save changes", move: "Move licence" }[mode];
+    $("drawerTitle").textContent = { new: "New activation", renew: `Renew ${name}`, change: `Change ${name}`, move: `Move ${name} to a new PC`, amc: `AMC for ${name}` }[mode];
+    $("saveBtn").textContent = { new: "Activate", renew: "Renew", change: "Save changes", move: "Move licence", amc: "Save AMC" }[mode];
+    $("licFields").hidden = mode === "amc";
+    $("detailsFields").hidden = mode === "amc";
     const needCode = mode === "new" || mode === "move";
     $("reqWrap").hidden = !needCode;
     $("reqFixed").hidden = !c;
     if (c) $("reqFixed").replaceChildren("Client ID ", el("b", { text: c.code }), mode === "move"
       ? ". Paste the new PC's request code (or use the customer's request). The old PC switches to read-only when the new key is published."
+      : mode === "amc" ? ". Their TypX Pro shows the new AMC dates within about 5 minutes (at once when they open the Licence page)."
       : ". A new key is issued for the same PC; the customer does not need to send anything.");
     $("fromRequest").hidden = !req;
-    if (req) $("fromRequest").replaceChildren(`From ${req.body.contact || "the customer"}'s request, ${fmtTime(req.created)}. It is marked approved when you save.`);
-    const a = c ? c.a : { edition: "standard", graceDays: 7, maxUsers: 5, maxBranches: 1, modules: ["all"], expiresAt: addMonths(today(), 12) };
+    if (req) $("fromRequest").replaceChildren(req.body.kind === "trial" ? `From the trial ${req.body.trialId || ""}, installed ${fmt(req.body.trialStart)}. It moves to Customers when you save.` : `From ${req.body.contact || req.body.company || "the customer"}'s request, ${fmtTime(req.created)}. It is marked approved when you save.`);
+    // Most customers buy a lifetime licence with a yearly AMC: that is where a new one starts.
+    const a = c ? c.a : { edition: "standard", graceDays: 7, maxUsers: 5, maxBranches: 1, modules: ["all"], lifetime: true, amcStart: today(), amcEnd: dayBefore(addMonths(today(), 12)) };
     const r = req ? req.body : null;
     $("fReq").value = needCode && r ? r.request || "" : "";
     $("fReq").readOnly = !!(needCode && r && r.request);
@@ -420,11 +486,18 @@
     $("fEmail").value = (r && r.email) || a.email || "";
     $("fEdition").value = a.edition || "standard";
     $("fGrace").value = a.graceDays ?? 7;
-    $("fExp").value = mode === "renew" ? addMonths(a.expiresAt > today() ? a.expiresAt : today(), 12) : a.expiresAt && a.expiresAt > today() ? a.expiresAt : addMonths(today(), 12);
+    const dated = !a.lifetime && a.expiresAt && a.expiresAt !== LIFETIME;
+    $("fLifetime").checked = !dated; $("fDated").checked = !!dated; syncTerm();
+    $("fExp").value = mode === "renew" && dated ? addMonths(a.expiresAt > today() ? a.expiresAt : today(), 12) : dated && a.expiresAt > today() ? a.expiresAt : addMonths(today(), 12);
+    $("fAmcStart").value = a.amcStart || ""; $("fAmcEnd").value = a.amcEnd || "";
+    // An AMC renewal request: the next AMC year is filled in.
+    if (mode === "amc" && r && r.kind === "renew") $("quickAmc").querySelector('[data-amc="renew"]').click();
     // What the customer asked for fills the package; existing limits are never lowered by a request.
-    const wants = r && mode !== "move";
-    $("fUsers").value = wants && r.users ? Math.max(r.users, mode === "new" ? 0 : a.maxUsers || 0) : a.maxUsers ?? 0;
-    $("fBranches").value = wants && r.branches ? Math.max(r.branches, mode === "new" ? 0 : a.maxBranches || 0) : a.maxBranches ?? 0;
+    // TypX Pro 2.37 and later ask for EXTRA users and branches on top of the current licence.
+    const wants = r && mode !== "move" && r.kind !== "trial";
+    const extra = (n, cur) => (r.kind === "upgrade" ? (cur ? cur + n : 0) : Math.max(n, mode === "new" ? 0 : cur || 0));
+    $("fUsers").value = wants && r.users ? extra(r.users, a.maxUsers || 0) : a.maxUsers ?? 0;
+    $("fBranches").value = wants && r.branches ? extra(r.branches, a.maxBranches || 0) : a.maxBranches ?? 0;
     const mods = wants && r.modules ? r.modules : a.modules;
     const all = allMods(mods);
     $("mAll").checked = all;
@@ -432,7 +505,7 @@
     $("fNote").value = a.note || (r && r.note ? `Customer: ${r.note}`.slice(0, 200) : "");
     $("scrim").hidden = false;
     $("drawer").hidden = false;
-    (needCode && !$("fReq").value ? $("fReq") : $("fExp")).focus();
+    (needCode && !$("fReq").value ? $("fReq") : mode === "amc" ? $("fAmcEnd") : $("fName")).focus();
   }
   function closeDrawers() { for (const id of ["drawer", "history", "detail", "inbox", "scrim"]) $(id).hidden = true; editing = null; }
   $("btnNew").addEventListener("click", () => openDrawer("new"));
@@ -446,13 +519,32 @@
     if (!editing) return;
     const { mode, c, req: fromReq } = editing;
     $("formErr").textContent = "";
-    const name = $("fName").value.trim();
-    const exp = $("fExp").value;
+    const name = mode === "amc" ? c.a.licensee : $("fName").value.trim();
+    const lifetime = $("fLifetime").checked;
+    const exp = lifetime ? LIFETIME : $("fExp").value;
+    const amcStart = $("fAmcStart").value, amcEnd = $("fAmcEnd").value;
     if (name.length < 2) return ($("formErr").textContent = "Type the customer's company name.");
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(exp) || exp <= today()) return ($("formErr").textContent = "Choose a date after today.");
+    if (mode !== "amc" && !lifetime && (!/^\d{4}-\d{2}-\d{2}$/.test(exp) || exp <= today())) return ($("formErr").textContent = "Choose a date after today, or Lifetime.");
+    if (amcStart && !amcEnd) return ($("formErr").textContent = "Choose the AMC end date.");
+    if (amcStart && amcEnd && amcEnd < amcStart) return ($("formErr").textContent = "The AMC ends before it starts.");
+    if (mode === "amc") {
+      const fresh = await readFile(c.path).catch(() => null);
+      const cur = fresh ? JSON.parse(fresh.text) : c.a;
+      const next = { ...cur, amcStart: amcStart || undefined, amcEnd: amcEnd || undefined, revision: (cur.revision ?? 1) + 1, changedAt: today() };
+      for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
+      $("saveBtn").disabled = true;
+      try {
+        await writeFile(c.path, JSON.stringify(next, null, 2) + "\n", `AMC ${cur.licensee} (${c.code}): ${amcEnd ? `${amcStart || "?"} to ${amcEnd}` : "removed"}`, fresh ? fresh.sha : c.sha);
+        if (fromReq) await closeRequest(fromReq, "completed", "Approved (AMC).").catch(() => {});
+        toast("AMC saved. GitHub is issuing the key.");
+        await waitForKey(c.path, next.revision, c.installId);
+        await loadCustomers(); render();
+      } catch (err) { $("formErr").textContent = err.message; $("saveBtn").disabled = false; }
+      return;
+    }
     const modules = $("mAll").checked ? ["all"] : modBoxes().filter((b) => b.checked).map((b) => b.value);
     const fields = {
-      licensee: name, edition: $("fEdition").value, expiresAt: exp, modules,
+      licensee: name, edition: $("fEdition").value, expiresAt: exp, lifetime: lifetime || undefined, amcStart: amcStart || undefined, amcEnd: amcEnd || undefined, modules,
       maxUsers: Math.max(0, parseInt($("fUsers").value, 10) || 0), maxBranches: Math.max(0, parseInt($("fBranches").value, 10) || 0),
       graceDays: Math.max(0, Math.min(60, parseInt($("fGrace").value, 10) || 0)),
       contact: $("fContact").value.trim() || undefined, phone: $("fPhone").value.trim() || undefined, email: $("fEmail").value.trim() || undefined,
@@ -465,12 +557,12 @@
       const same = customers.find((x) => x.installId === req.i);
       if (same) return ($("formErr").textContent = `This PC is already a customer (${same.a.licensee}, ${same.code}). Use Renew or Change.`);
       // The Client ID: a trial company gets the next free number; a company that already has its own keeps it.
-      code = /^demo-/i.test(req.c) || customers.some((x) => x.code === req.c) ? nextClientId() : req.c;
+      code = isTrialId(req.c) || /^\d+$/.test(req.c) || customers.some((x) => x.code === req.c) ? nextClientId() : req.c;
       installId = req.i;
       path = `approvals/${slug(name)}-${code.toLowerCase()}.json`;
       if (customers.some((x) => x.path === path)) path = path.replace(/\.json$/, `-${Date.now().toString(36)}.json`);
-      approval = { request: $("fReq").value.trim(), companyCode: code, ...fields, revision: 1, createdAt: today() };
-      message = `Activate ${name} (${code}) until ${exp}`;
+      approval = { request: $("fReq").value.trim(), companyCode: code, ...(isTrialId(req.c) ? { trialId: req.c } : {}), ...fields, revision: 1, createdAt: today() };
+      message = `Activate ${name} (${code}) ${lifetime ? "for life" : `until ${exp}`}${amcEnd ? `, AMC until ${amcEnd}` : ""}`;
     } else {
       const fresh = await readFile(c.path).catch(() => null);
       const cur = fresh ? JSON.parse(fresh.text) : c.a;
@@ -489,7 +581,10 @@
         message = `Move ${name} (${code}) to a new PC`;
       } else {
         const diffs = [];
-        if (cur.expiresAt !== exp) diffs.push(`until ${exp}`);
+        if (!!cur.lifetime !== lifetime) diffs.push(lifetime ? "lifetime" : `until ${exp}`);
+        else if (!lifetime && cur.expiresAt !== exp) diffs.push(`until ${exp}`);
+        if ((cur.amcEnd || "") !== amcEnd || (cur.amcStart || "") !== amcStart) diffs.push(amcEnd ? `AMC ${amcStart || "?"} to ${amcEnd}` : "AMC removed");
+        if ((cur.email || "") !== (fields.email || "") || (cur.phone || "") !== (fields.phone || "") || cur.licensee !== name) diffs.push("details");
         if ((cur.maxUsers ?? 0) !== fields.maxUsers) diffs.push(`users ${cur.maxUsers || "∞"} → ${fields.maxUsers || "∞"}`);
         if ((cur.maxBranches ?? 0) !== fields.maxBranches) diffs.push(`branches ${cur.maxBranches || "∞"} → ${fields.maxBranches || "∞"}`);
         if (JSON.stringify(cur.modules) !== JSON.stringify(modules)) diffs.push("modules changed");
@@ -502,6 +597,10 @@
     try {
       await writeFile(path, JSON.stringify(approval, null, 2) + "\n", message, sha);
       if (fromReq) await closeRequest(fromReq, "completed", `Approved (${code}).`).catch(() => {});
+      // The trial this PC ran (if any) leaves the Trials list: it is a customer now.
+      if (mode === "new") for (const t of trials.filter((x) => x.installId === installId)) await closeRequest(t, "completed", `Activated as ${code}.`).catch(() => {});
+      // Any other open request from the same PC (it asked from the trial and from Activate now) is answered too.
+      if (mode === "new") for (const o of requests.filter((x) => x !== fromReq && x.body && (parseRequest(x.body.request || "") || {}).i === installId)) await closeRequest(o, "completed", `Approved (${code}).`).catch(() => {});
       toast(mode === "new" ? `Saved as ${code}. GitHub is signing the licence.` : "Saved. GitHub is issuing the new key.");
       await waitForKey(path, approval.revision, installId);
       await loadCustomers(); render();
@@ -535,7 +634,7 @@
         box.className = "issue done";
         box.replaceChildren(
           el("b", { text: "Done. " }),
-          `${a.licensee} (Client ID ${a.companyCode}) is licensed until ${fmt(a.expiresAt)}. Their TypX Pro activates by itself within a minute while its request page is open, otherwise within the day.`,
+          `${a.licensee} (Client ID ${a.companyCode}) is licensed ${a.lifetime ? "for life" : `until ${fmt(a.expiresAt)}`}${a.amcEnd ? `, AMC until ${fmt(a.amcEnd)}` : ""}. Their TypX Pro updates by itself within about 5 minutes (within seconds while its Licence or request page is open).`,
           key ? el("div", { class: "key", text: key }) : null,
           key ? el("button", { type: "button", class: "ghost copy", onclick: async () => { await navigator.clipboard.writeText(key); toast("Licence key copied"); } }, "Copy key (for a customer without internet)") : null);
         $("saveBtn").disabled = false;
@@ -557,9 +656,17 @@
     $("reqErr").textContent = "";
     if (!inboxOpen()) { requests = []; return; }
     try {
-      const list = await gh(`/repos/${INBOX_REPO}/issues?state=open&per_page=100`);
-      if (!list) throw new Error("The portal's access key cannot read typx-requests. On GitHub, edit the key: add typx-requests and Issues: Read and write.");
-      requests = await Promise.all(list.filter((i) => !i.pull_request).map(async (i) => {
+      let list = [];
+      for (let page = 1; page <= 5; page++) {
+        const part = await gh(`/repos/${INBOX_REPO}/issues?state=open&per_page=100&page=${page}`);
+        if (!part) throw new Error("The portal's access key cannot read typx-requests. On GitHub, edit the key: add typx-requests and Issues: Read and write.");
+        list = list.concat(part);
+        if (part.length < 100) break;
+      }
+      // Opened issues are kept by number and update time, so the 20-second check stays light.
+      const all = await Promise.all(list.filter((i) => !i.pull_request).map(async (i) => {
+        const hit = opened.get(i.number);
+        if (hit && hit.updated === i.updated_at) return hit.r;
         const m = /```typx-request\n([\s\S]*?)\n```/.exec(i.body || "");
         // TypX Pro reopens a request and comments "Activation problem: …" when it cannot use the issued key.
         let problem = null;
@@ -568,11 +675,20 @@
           const last = (cs || []).map((c) => c.body || "").reverse().find((x) => /^Activation problem: /.test(x));
           problem = last ? last.replace(/^Activation problem: /, "").slice(0, 300) : null;
         }
-        try { return { number: i.number, created: i.created_at, problem, body: await openSealed(JSON.parse(m[1])) }; }
-        catch { return { number: i.number, created: i.created_at, problem, body: null }; }
+        let r;
+        try { r = { number: i.number, created: i.created_at, problem, body: await openSealed(JSON.parse(m[1])) }; }
+        catch { r = { number: i.number, created: i.created_at, problem, body: null }; }
+        if (r.body && r.body.kind === "trial") { const q = parseRequest(r.body.request || ""); r.installId = q ? q.i : ""; }
+        opened.set(i.number, { updated: i.updated_at, r });
+        return r;
       }));
+      requests = all.filter((r) => !(r.body && r.body.kind === "trial"));
+      trials = all.filter((r) => r.body && r.body.kind === "trial");
+      // A trial whose PC is already a customer was activated: it leaves the Trials list by itself.
+      for (const t of trials.filter((x) => x.installId && customers.some((c) => c.installId === x.installId))) closeRequest(t, "completed", "Activated.").catch(() => {});
     } catch (err) { $("reqErr").textContent = err.message; requests = []; }
   }
+  const opened = new Map();
   function matchOf(b) {
     const req = parseRequest(b.request || "");
     if (b.kind === "move") return customers.find((c) => c.code.toUpperCase() === String(b.clientId || "").toUpperCase()) || null;
@@ -591,20 +707,80 @@
     $("reqList").replaceChildren(...requests.map(reqCard));
     $("reqEmpty").hidden = requests.length > 0 || !open;
     $("reqEmpty").textContent = "No requests waiting. When a customer clicks Activate now in TypX Pro, it appears here.";
+    renderTrials();
+    if (view === "customers") render();
   }
+
+  /* ---------- trials (TypX Pro registers each trial installation by itself) ---------- */
+  function trialState(t) {
+    if (t.installId && customers.some((c) => c.installId === t.installId)) return { key: "converted", label: "Activated", left: null };
+    const left = t.body.trialEnd ? days(today(), t.body.trialEnd) : null;
+    return left != null && left < 0 ? { key: "ended", label: "Trial ended", left } : { key: "trial", label: "On trial", left };
+  }
+  const TRIAL_TABS = [["active", "On trial"], ["ending", "Ending in 7 days"], ["ended", "Trial ended"], ["all", "All"]];
+  function renderTrials() {
+    const is = {
+      all: () => true,
+      active: (t) => trialState(t).key === "trial",
+      ending: (t) => { const s = trialState(t); return s.key === "trial" && s.left != null && s.left <= 7; },
+      ended: (t) => trialState(t).key === "ended",
+    };
+    const counts = Object.fromEntries(TRIAL_TABS.map(([k]) => [k, trials.filter(is[k]).length]));
+    $("trialCount").hidden = !counts.active;
+    $("trialCount").textContent = String(counts.active);
+    $("trialTabs").replaceChildren(...TRIAL_TABS.map(([k, label]) =>
+      el("button", { type: "button", role: "tab", "aria-selected": String(trialFilter === k), onclick: () => { trialFilter = k; renderTrials(); } }, label, el("span", { class: "n", text: String(counts[k]) }))));
+    const q = $("trialSearch").value.trim().toLowerCase();
+    const shown = trials
+      .filter(is[trialFilter])
+      .filter((t) => !q || [t.body.company, t.body.trialId, t.body.email, t.body.mobile].some((x) => (x || "").toLowerCase().includes(q)))
+      .sort((x, y) => (x.body.trialEnd || "").localeCompare(y.body.trialEnd || ""));
+    $("trialRows").replaceChildren(...shown.map(trialRow));
+    $("trialEmpty").hidden = shown.length > 0;
+    $("trialEmpty").textContent = trials.length ? "No trials match." : inboxOpen() ? "No trials yet. Each new TypX Pro installation appears here once its first-sign-in setup is done." : "Open the request inbox (Account, then Request inbox) so trials can register here.";
+  }
+  function trialRow(t) {
+    const b = t.body, s = trialState(t);
+    const total = Math.max(1, days(b.trialStart || today(), b.trialEnd || today()));
+    const pct = s.left == null ? 0 : Math.max(0, Math.min(100, Math.round((Math.max(0, s.left) / total) * 100)));
+    const leftText = s.key === "converted" ? "activated" : s.left == null ? "" : s.left >= 0 ? `${s.left} days left` : `ended ${-s.left} days ago`;
+    const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+    return el("tr", { onclick: () => openDrawer("new", null, t) },
+      el("td", { class: "who" }, el("b", { text: b.company || "—" }), el("span", { class: `pill s-${s.key}`, text: s.label })),
+      el("td", { class: "tid", text: b.trialId || "—" }),
+      el("td", { class: "contact" },
+        b.email ? el("a", { href: `mailto:${b.email}`, text: b.email, onclick: (e) => e.stopPropagation() }) : null,
+        b.mobile ? el("a", { href: `tel:${b.mobile.replace(/[^+0-9]/g, "")}`, text: b.mobile, onclick: (e) => e.stopPropagation() }) : null,
+        !b.email && !b.mobile ? "—" : null),
+      el("td", { class: "dated", text: fmt(b.trialStart) }),
+      el("td", {}, el("div", { class: "life" },
+        el("div", { class: "life-top" }, el("span", { class: "d", text: `Until ${fmt(b.trialEnd)}` }), el("span", { class: "left", text: leftText })),
+        el("div", { class: "track" }, bar(`s-${s.key === "trial" ? "trial" : "ended"}`, pct)))),
+      el("td", { class: "row-actions" },
+        el("button", { type: "button", onclick: stop(() => rejectRequest(t, true)) }, "Remove"), " ",
+        el("button", { type: "button", class: "go", onclick: stop(() => openDrawer("new", null, t)) }, "Activate")));
+  }
+  $("trialSearch").addEventListener("input", renderTrials);
+
   function reqCard(r) {
     if (!r.body) return el("article", { class: "req" }, el("div", {}, el("b", { text: `Request #${r.number}` }), el("div", { class: "req-meta", text: "This request cannot be opened (sent before the inbox was set up again, or not from TypX Pro)." })),
       el("div", { class: "req-side" }, el("span", { class: "when", text: fmtTime(r.created) }), el("div", { class: "btns" }, el("button", { type: "button", class: "danger", onclick: () => rejectRequest(r, true) }, "Remove"))));
     const b = r.body;
     const match = matchOf(b);
     const kind = KINDS[b.kind] ? b.kind : "new";
-    const wants = [b.users ? `${b.users} users` : null, b.branches ? `${b.branches} branch${b.branches > 1 ? "es" : ""}` : null, modsText(allMods(b.modules) ? ["all"] : b.modules)].filter(Boolean);
+    const plus = b.kind === "upgrade" ? "+" : "";
+    const wants = [b.users ? `${plus}${b.users} users` : null, b.branches ? `${plus}${b.branches} branch${b.branches > 1 ? "es" : ""}` : null, Array.isArray(b.modules) && b.modules.length ? modsText(allMods(b.modules) ? ["all"] : b.modules) : null].filter(Boolean);
+    if (!wants.length && (b.kind === "new" || !b.kind)) wants.push("Choose the package when activating");
     let primary = "Activate", act = () => openDrawer("new", null, r);
     if (kind === "move") { primary = "Move licence"; act = match ? () => openDrawer("move", match, r) : () => toast(`No customer has Client ID ${b.clientId}. Check it with the customer, or Reject.`); }
-    else if (match) { primary = kind === "renew" ? "Renew" : kind === "upgrade" ? "Upgrade" : "Change"; act = () => openDrawer(kind === "renew" ? "renew" : "change", match, r); }
+    else if (match) {
+      const amc = kind === "renew" && (match.a.lifetime || match.a.amcEnd);
+      primary = amc ? "Renew AMC" : kind === "renew" ? "Renew" : kind === "upgrade" ? "Upgrade" : "Change";
+      act = () => openDrawer(amc ? "amc" : kind === "renew" ? "renew" : "change", match, r);
+    }
     const matchLine = kind === "move"
       ? (match ? el("div", { class: "req-match" }, "Customer ", el("b", { text: `${match.a.licensee} (${match.code})` }), ". The old PC stops when you move the licence.") : el("div", { class: "req-match", text: `No customer with Client ID ${b.clientId || "—"}.` }))
-      : match ? el("div", { class: "req-match" }, "Existing customer ", el("b", { text: `${match.a.licensee} (${match.code})` }), `, licensed until ${fmt(match.a.expiresAt)}.`) : null;
+      : match ? el("div", { class: "req-match" }, "Existing customer ", el("b", { text: `${match.a.licensee} (${match.code})` }), `, ${match.a.lifetime ? "lifetime licence" : `licensed until ${fmt(match.a.expiresAt)}`}${match.a.amcEnd ? `, AMC until ${fmt(match.a.amcEnd)}` : ""}.`) : null;
     return el("article", { class: "req" },
       el("div", {},
         el("div", { class: "req-head" }, el("span", { class: `kind k-${kind}`, text: KINDS[kind] }), el("b", { text: b.company || "—" }), kind === "move" && b.clientId ? el("span", { class: "chip code", text: b.clientId }) : null),
@@ -626,6 +802,7 @@
     if (comment) await gh(`/repos/${INBOX_REPO}/issues/${r.number}/comments`, { method: "POST", body: JSON.stringify({ body: comment }) });
     await gh(`/repos/${INBOX_REPO}/issues/${r.number}`, { method: "PATCH", body: JSON.stringify({ state: "closed", state_reason: reason }) });
     requests = requests.filter((x) => x.number !== r.number);
+    trials = trials.filter((x) => x.number !== r.number);
     renderRequests();
   }
   async function rejectRequest(r, silent = false) {
@@ -640,6 +817,12 @@
     } catch (err) { toast(err.message); }
   }
   $("btnReqRefresh").addEventListener("click", async () => { await loadCustomers(); render(); await loadRequests(); renderRequests(); toast("Requests refreshed"); });
+  // Shortcuts: / searches the current list, N starts a new activation.
+  document.addEventListener("keydown", (e) => {
+    if (!secrets || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) || !$("drawer").hidden || !$("detail").hidden) return;
+    if (e.key === "/") { e.preventDefault(); (view === "trials" ? $("trialSearch") : $("search")).focus(); }
+    else if (e.key === "n" || e.key === "N") { e.preventDefault(); openDrawer("new"); }
+  });
 
   /* ---------- request inbox setup ---------- */
   function openInbox() {

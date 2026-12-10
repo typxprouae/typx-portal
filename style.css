@@ -202,3 +202,55 @@ button.danger:hover { border-color: var(--bad); }
 
 .s-problem { color: var(--bad); background: var(--bad-soft); }
 .fill.s-problem { background: var(--bad); }
+
+/* ---- Summary tiles: each one is also a shortcut to its filter ---- */
+.stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin: 0 0 18px; }
+.stat { position: relative; display: grid; gap: 2px; padding: 14px 16px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 12px; cursor: pointer; transition: border-color 0.15s, box-shadow 0.15s; }
+.stat:hover { border-color: #c9d3df; box-shadow: 0 4px 14px rgba(15, 27, 45, 0.06); }
+.stat[aria-pressed="true"] { border-color: var(--navy); box-shadow: inset 0 0 0 1px var(--navy); }
+.stat .v { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; font-size: 26px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--ink); }
+.stat .l { font-size: 12.5px; color: var(--muted); }
+.stat::before { content: ""; position: absolute; left: 0; top: 14px; bottom: 14px; width: 3px; border-radius: 0 3px 3px 0; background: var(--line); }
+.stat.t-gold::before { background: #d4af37; }
+.stat.t-warn::before { background: #e0a43a; }
+.stat.t-bad::before { background: var(--bad); }
+.stat.t-blue::before { background: var(--blue); }
+
+/* ---- Lifetime and AMC ---- */
+.badge-life { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: #0f1b2d; color: #f2d48a; font-size: 12px; font-weight: 600; letter-spacing: 0.01em; white-space: nowrap; }
+.badge-life::before { content: "∞"; font-size: 14px; line-height: 1; color: #e9c46a; }
+.dated { font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dated small { display: block; color: var(--muted); font-size: 11.5px; }
+.no-amc { color: var(--muted); font-size: 12.5px; }
+.fill.a-active { background: #c9a227; }
+.fill.a-due { background: #e0a43a; }
+.fill.a-expired { background: var(--bad); }
+.a-due-text { color: var(--warn) !important; font-weight: 600; }
+.a-expired-text { color: var(--bad) !important; font-weight: 600; }
+.amc-box { background: #fbf8ef; border-color: #eadfbd; }
+.amc-box legend { color: #7a5c0e; }
+.opt { font-weight: 400; color: var(--muted); font-size: 12px; }
+.seg { display: inline-flex; gap: 2px; padding: 3px; margin: 0 0 14px; background: #e9eef4; border-radius: 9px; }
+.seg label { margin: 0; font-weight: 500; color: var(--ink-2); }
+.seg input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.seg span { display: block; padding: 6px 14px; border-radius: 7px; cursor: pointer; }
+.seg input:checked + span { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(15, 27, 45, 0.1); }
+.seg input:focus-visible + span { outline: 2px solid var(--blue); outline-offset: 1px; }
+.count.soft { background: rgba(255, 255, 255, 0.16); color: #fff; }
+
+/* ---- Trials ---- */
+.s-trial { color: var(--blue-d); background: var(--blue-soft); }
+.s-ended { color: var(--muted); background: var(--pend-soft); }
+.s-converted { color: var(--ok); background: var(--ok-soft); }
+.fill.s-trial { background: var(--blue); }
+.fill.s-ended { background: #b8c2cf; }
+.trials .tid { font-variant-numeric: tabular-nums; font-size: 12.5px; color: var(--ink-2); white-space: nowrap; }
+.trials .contact { font-size: 12.5px; color: var(--ink-2); }
+.trials .contact a { color: var(--ink-2); text-decoration: none; display: block; }
+.trials .contact a:hover { color: var(--blue); }
+.row-actions button.go { background: var(--navy); border-color: var(--navy); color: #fff; }
+.row-actions button.go:hover { background: var(--navy-2); color: #fff; }
+.converted-from { color: var(--muted); font-size: 12px; }
+
+@media (max-width: 980px) { .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

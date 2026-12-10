@@ -17,6 +17,7 @@
   <div class="brand"><span class="logo">TypX<b>pro</b></span><span class="sub">Licence Portal</span></div>
   <nav class="nav" id="nav" hidden>
     <button type="button" data-view="customers" aria-current="page">Customers</button>
+    <button type="button" data-view="trials">Trials <span class="count soft" id="trialCount" hidden></span></button>
     <button type="button" data-view="requests">Requests <span class="count" id="reqCount" hidden></span></button>
   </nav>
   <div class="bar-actions" id="barActions" hidden>
@@ -66,6 +67,7 @@
 
   <!-- Customers -->
   <section id="viewCustomers" hidden>
+    <div class="stats" id="stats"></div>
     <div class="toolbar">
       <div class="tabs" role="tablist" id="tabs"></div>
       <input id="search" type="search" placeholder="Search name, Client ID or mobile" aria-label="Search customers">
@@ -74,10 +76,27 @@
     <p class="error" id="mainErr" role="alert"></p>
     <div class="table-wrap">
       <table class="customers">
-        <thead><tr><th>Customer</th><th>Status</th><th class="life-col">Licence</th><th class="num">Users</th><th class="num">Branches</th><th>Modules</th><th></th></tr></thead>
+        <thead><tr><th>Customer</th><th>Status</th><th>Licence</th><th class="life-col">AMC</th><th class="num">Users</th><th class="num">Branches</th><th></th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
       <p class="empty" id="empty" hidden></p>
+    </div>
+  </section>
+
+  <!-- Trial installations (registered by TypX Pro by itself) -->
+  <section id="viewTrials" hidden>
+    <div class="toolbar">
+      <h1 class="view-title">Trials</h1>
+      <div class="tabs" role="tablist" id="trialTabs"></div>
+      <input id="trialSearch" type="search" placeholder="Search name, Trial ID, email or mobile" aria-label="Search trials">
+    </div>
+    <p class="error" id="trialErr" role="alert"></p>
+    <div class="table-wrap">
+      <table class="customers trials">
+        <thead><tr><th>Company</th><th>Trial ID</th><th>Contact</th><th>Installed</th><th class="life-col">Trial</th><th></th></tr></thead>
+        <tbody id="trialRows"></tbody>
+      </table>
+      <p class="empty" id="trialEmpty" hidden></p>
     </div>
   </section>
 
@@ -103,19 +122,37 @@
     <div class="readonly-block" id="fromRequest" hidden></div>
     <label id="reqWrap">Activation request code<textarea id="fReq" rows="3" spellcheck="false" placeholder="From a request, or the code the customer copied from Settings → Licence"></textarea><span class="hint" id="reqInfo"></span></label>
     <div class="readonly-block" id="reqFixed" hidden></div>
+    <div id="detailsFields">
     <label>Company name<input id="fName" required maxlength="80"></label>
     <div class="grid2">
-      <label>Contact person<input id="fContact" maxlength="80"></label>
+      <label>Email<input id="fEmail" type="email" maxlength="120"></label>
       <label>Mobile<input id="fPhone" maxlength="30" inputmode="tel"></label>
     </div>
-    <label>Email<input id="fEmail" type="email" maxlength="120"></label>
-    <div class="grid2">
-      <label>Edition<select id="fEdition"><option value="standard">Standard</option><option value="premium">Premium</option></select></label>
-      <label>Grace days after expiry<input id="fGrace" type="number" min="0" max="60" value="7"></label>
+    <label>Contact person <span class="opt">optional</span><input id="fContact" maxlength="80"></label>
     </div>
-    <label>Valid until<input id="fExp" type="date" required></label>
+    <fieldset class="amc-box"><legend>AMC (support and updates)</legend>
+      <div class="grid2">
+        <label>Start date<input id="fAmcStart" type="date"></label>
+        <label>End date<input id="fAmcEnd" type="date"></label>
+      </div>
+      <div class="quick" id="quickAmc">
+        <button type="button" data-amc="12">1 year from start</button><button type="button" data-amc="renew">Renew +1 year</button><button type="button" data-amc="clear">No AMC</button>
+      </div>
+    </fieldset>
+    <div id="licFields">
+    <div class="seg" role="radiogroup" aria-label="Licence">
+      <label><input type="radio" name="fTerm" id="fLifetime" value="life" checked><span>Lifetime</span></label>
+      <label><input type="radio" name="fTerm" id="fDated" value="dated"><span>Until a date</span></label>
+    </div>
+    <div id="expWrap" hidden>
+    <label>Valid until<input id="fExp" type="date"></label>
     <div class="quick" id="quick">
       <button type="button" data-add="1">+1 month</button><button type="button" data-add="3">+3 months</button><button type="button" data-add="6">+6 months</button><button type="button" data-add="12">+1 year</button>
+    </div>
+    </div>
+    <div class="grid2">
+      <label>Edition<select id="fEdition"><option value="standard">Standard</option><option value="premium">Premium</option></select></label>
+      <label id="graceWrap">Grace days after expiry<input id="fGrace" type="number" min="0" max="60" value="7"></label>
     </div>
     <div class="grid2">
       <label>Users<input id="fUsers" type="number" min="0" max="999" value="5"><span class="hint">0 = unlimited</span></label>
@@ -125,6 +162,7 @@
       <label class="check"><input type="checkbox" id="mAll" checked> All modules</label>
       <div id="mList" class="mods"></div>
     </fieldset>
+    </div>
     <label>Private note<input id="fNote" maxlength="200"></label>
     <p class="error" id="formErr" role="alert"></p>
     <div class="issue" id="issueBox" hidden></div>
