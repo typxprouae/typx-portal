@@ -199,3 +199,6 @@ button.danger:hover { border-color: var(--bad); }
 
 .history { margin: 0; padding-left: 0; }
 #histList { padding: 20px 22px; }
+
+.s-problem { color: var(--bad); background: var(--bad-soft); }
+.fill.s-problem { background: var(--bad); }

@@ -140,6 +140,7 @@
 
   /* ---------- status of one customer ---------- */
   function statusOf(a) {
+    if (a.signError && a.signError.revision === (a.revision ?? 1)) return { key: "problem", label: "Problem" };
     if (!a.issued || (a.revision ?? 1) !== (a.issuedRevision ?? 1)) return { key: "pending", label: "Signing…" };
     if (a.suspended) return { key: "suspended", label: "Suspended", left: days(today(), a.expiresAt) };
     const left = days(today(), a.expiresAt);
@@ -237,7 +238,7 @@
     bumpIdle();
     await load();
     clearInterval(pollTimer);
-    pollTimer = setInterval(() => secrets && loadRequests().then(renderRequests), 120000);
+    pollTimer = setInterval(() => secrets && !document.hidden && loadRequests().then(renderRequests), 30000);
   }
   async function load() {
     await Promise.all([loadCustomers(), loadInboxCfg()]);
@@ -269,7 +270,7 @@
     }
   }
 
-  const TABS = [["all", "All"], ["active", "Active"], ["expiring", "Expiring soon"], ["grace", "In grace"], ["expired", "Expired"], ["suspended", "Suspended"], ["pending", "Signing"]];
+  const TABS = [["all", "All"], ["problem", "Problem"], ["active", "Active"], ["expiring", "Expiring soon"], ["grace", "In grace"], ["expired", "Expired"], ["suspended", "Suspended"], ["pending", "Signing"]];
   function render() {
     const counts = { all: customers.length };
     for (const c of customers) { const k = statusOf(c.a).key; counts[k] = (counts[k] || 0) + 1; }
@@ -464,7 +465,7 @@
       const same = customers.find((x) => x.installId === req.i);
       if (same) return ($("formErr").textContent = `This PC is already a customer (${same.a.licensee}, ${same.code}). Use Renew or Change.`);
       // The Client ID: a trial company gets the next free number; a company that already has its own keeps it.
-      code = req.c.startsWith("DEMO-") || customers.some((x) => x.code === req.c) ? nextClientId() : req.c;
+      code = /^demo-/i.test(req.c) || customers.some((x) => x.code === req.c) ? nextClientId() : req.c;
       installId = req.i;
       path = `approvals/${slug(name)}-${code.toLowerCase()}.json`;
       if (customers.some((x) => x.path === path)) path = path.replace(/\.json$/, `-${Date.now().toString(36)}.json`);
@@ -516,11 +517,18 @@
     box.hidden = false;
     box.className = "issue";
     box.replaceChildren(el("span", { class: "spinner" }), "Signing on GitHub. This takes about a minute; you can close this panel.");
-    for (let i = 0; i < 40; i++) {
-      await sleep(i < 2 ? 15000 : 6000);
+    for (let i = 0; i < 60; i++) {
+      await sleep(i === 0 ? 8000 : 4000);
       if (!secrets) return;
       const f = await readFile(path).catch(() => null);
       const a = f ? JSON.parse(f.text) : null;
+      // GitHub could not sign it: say why at once (the customer's TypX Pro shows the same message).
+      if (a && a.signError && a.signError.revision === revision) {
+        box.className = "issue fail";
+        box.replaceChildren(el("b", { text: "GitHub could not issue this licence. " }), a.signError.message, el("br"), "Fix it with Change, then save again.");
+        $("saveBtn").disabled = false;
+        return;
+      }
       if (a && a.issued && a.issuedRevision === revision) {
         const k = await readFile(`site/keys/${await keyIdOf(installId)}.txt`).catch(() => null);
         const key = k ? k.text.trim() : "";
@@ -553,8 +561,15 @@
       if (!list) throw new Error("The portal's access key cannot read typx-requests. On GitHub, edit the key: add typx-requests and Issues: Read and write.");
       requests = await Promise.all(list.filter((i) => !i.pull_request).map(async (i) => {
         const m = /```typx-request\n([\s\S]*?)\n```/.exec(i.body || "");
-        try { return { number: i.number, created: i.created_at, body: await openSealed(JSON.parse(m[1])) }; }
-        catch { return { number: i.number, created: i.created_at, body: null }; }
+        // TypX Pro reopens a request and comments "Activation problem: …" when it cannot use the issued key.
+        let problem = null;
+        if (i.comments) {
+          const cs = await gh(`/repos/${INBOX_REPO}/issues/${i.number}/comments?per_page=100`).catch(() => null);
+          const last = (cs || []).map((c) => c.body || "").reverse().find((x) => /^Activation problem: /.test(x));
+          problem = last ? last.replace(/^Activation problem: /, "").slice(0, 300) : null;
+        }
+        try { return { number: i.number, created: i.created_at, problem, body: await openSealed(JSON.parse(m[1])) }; }
+        catch { return { number: i.number, created: i.created_at, problem, body: null }; }
       }));
     } catch (err) { $("reqErr").textContent = err.message; requests = []; }
   }
@@ -599,6 +614,7 @@
           b.email ? el("a", { href: `mailto:${b.email}`, text: b.email }) : null),
         el("div", { class: "req-wants" }, ...wants.map((w) => el("span", { class: "chip", text: w }))),
         b.note ? el("div", { class: "req-note", text: b.note }) : null,
+        r.problem ? el("div", { class: "issue fail" }, el("b", { text: "The customer's TypX Pro could not activate: " }), r.problem) : null,
         matchLine),
       el("div", { class: "req-side" },
         el("span", { class: "when", text: fmtTime(b.sentAt || r.created) }),
