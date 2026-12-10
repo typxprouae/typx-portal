@@ -15,10 +15,15 @@
 <body>
 <header class="bar">
   <div class="brand"><span class="logo">TypX<b>pro</b></span><span class="sub">Licence Portal</span></div>
+  <nav class="nav" id="nav" hidden>
+    <button type="button" data-view="customers" aria-current="page">Customers</button>
+    <button type="button" data-view="requests">Requests <span class="count" id="reqCount" hidden></span></button>
+  </nav>
   <div class="bar-actions" id="barActions" hidden>
     <button class="ghost" id="btnHistory" type="button">History</button>
     <button class="ghost" id="btnMenu" type="button" aria-haspopup="true" aria-expanded="false">Account</button>
     <div class="menu" id="menu" hidden>
+      <button type="button" id="btnInbox">Request inbox</button>
       <button type="button" id="btnChangePw">Change portal password</button>
       <button type="button" id="btnLock">Lock now</button>
       <button type="button" id="btnForget" class="danger-text">Remove portal access</button>
@@ -27,15 +32,15 @@
 </header>
 
 <main id="app">
-  <!-- Setup (first time on this device) -->
+  <!-- Setup (once) -->
   <section class="panel-center" id="viewSetup" hidden>
     <h1>Set up the portal</h1>
-    <p class="lead">Done once. The portal saves changes to your private GitHub repository <strong>typx-activation</strong> with a GitHub access key. The key is stored in the portal, locked with your portal password, so afterwards any browser only needs the password.</p>
+    <p class="lead">Done once. The portal works with your private GitHub repositories through a GitHub access key. The key is stored in the portal, locked with your portal password, so afterwards any browser only needs the password.</p>
     <ol class="steps">
       <li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">GitHub → new fine-grained access key</a> (signed in as typxprouae).</li>
       <li>Name: <em>TypX Licence Portal</em>. Expiration: 1 year.</li>
-      <li>Repository access: <em>Only select repositories</em> → <em>typx-activation</em> and <em>typx-portal</em>.</li>
-      <li>Permissions → Repository permissions → <em>Contents</em>: <em>Read and write</em>.</li>
+      <li>Repository access: <em>Only select repositories</em> → <em>typx-activation</em>, <em>typx-portal</em> and <em>typx-requests</em>.</li>
+      <li>Add permissions: <em>Contents</em> → <em>Read and write</em>, and <em>Issues</em> → <em>Read and write</em>.</li>
       <li>Click <em>Generate token</em>, copy it and paste it below.</li>
     </ol>
     <form id="formSetup" autocomplete="off">
@@ -60,10 +65,10 @@
   </section>
 
   <!-- Customers -->
-  <section id="viewMain" hidden>
+  <section id="viewCustomers" hidden>
     <div class="toolbar">
       <div class="tabs" role="tablist" id="tabs"></div>
-      <input id="search" type="search" placeholder="Search name or company code" aria-label="Search customers">
+      <input id="search" type="search" placeholder="Search name, Client ID or mobile" aria-label="Search customers">
       <button class="primary" id="btnNew" type="button">New activation</button>
     </div>
     <p class="error" id="mainErr" role="alert"></p>
@@ -75,16 +80,35 @@
       <p class="empty" id="empty" hidden></p>
     </div>
   </section>
+
+  <!-- Requests from customers' TypX Pro -->
+  <section id="viewRequests" hidden>
+    <div class="toolbar">
+      <h1 class="view-title">Requests</h1>
+      <button class="ghost" id="btnReqRefresh" type="button">Refresh</button>
+    </div>
+    <p class="notice" id="inboxNotice" hidden></p>
+    <p class="error" id="reqErr" role="alert"></p>
+    <div class="req-list" id="reqList"></div>
+    <p class="empty card-empty" id="reqEmpty" hidden></p>
+  </section>
 </main>
 
-<!-- Activate / change drawer -->
 <div class="scrim" id="scrim" hidden></div>
+
+<!-- Activate / renew / change / move -->
 <aside class="drawer" id="drawer" aria-labelledby="drawerTitle" role="dialog" hidden>
   <div class="drawer-head"><h2 id="drawerTitle">New activation</h2><button class="ghost icon" id="drawerClose" type="button" aria-label="Close">✕</button></div>
   <form id="formLic" class="drawer-body" autocomplete="off">
-    <label id="reqWrap">Activation request code<textarea id="fReq" rows="3" spellcheck="false" placeholder="The customer copies it from Settings → Licence"></textarea><span class="hint" id="reqInfo"></span></label>
+    <div class="readonly-block" id="fromRequest" hidden></div>
+    <label id="reqWrap">Activation request code<textarea id="fReq" rows="3" spellcheck="false" placeholder="From a request, or the code the customer copied from Settings → Licence"></textarea><span class="hint" id="reqInfo"></span></label>
     <div class="readonly-block" id="reqFixed" hidden></div>
     <label>Company name<input id="fName" required maxlength="80"></label>
+    <div class="grid2">
+      <label>Contact person<input id="fContact" maxlength="80"></label>
+      <label>Mobile<input id="fPhone" maxlength="30" inputmode="tel"></label>
+    </div>
+    <label>Email<input id="fEmail" type="email" maxlength="120"></label>
     <div class="grid2">
       <label>Edition<select id="fEdition"><option value="standard">Standard</option><option value="premium">Premium</option></select></label>
       <label>Grace days after expiry<input id="fGrace" type="number" min="0" max="60" value="7"></label>
@@ -101,17 +125,42 @@
       <label class="check"><input type="checkbox" id="mAll" checked> All modules</label>
       <div id="mList" class="mods"></div>
     </fieldset>
-    <div class="grid2">
-      <label>Contact phone<input id="fPhone" maxlength="30" inputmode="tel"></label>
-      <label>Note<input id="fNote" maxlength="120"></label>
-    </div>
+    <label>Private note<input id="fNote" maxlength="200"></label>
     <p class="error" id="formErr" role="alert"></p>
     <div class="issue" id="issueBox" hidden></div>
   </form>
   <div class="drawer-foot"><button class="ghost" type="button" id="drawerCancel">Cancel</button><button class="primary" type="submit" form="formLic" id="saveBtn">Activate</button></div>
 </aside>
 
-<!-- History drawer -->
+<!-- Customer page -->
+<aside class="drawer wide" id="detail" aria-labelledby="detTitle" role="dialog" hidden>
+  <div class="drawer-head"><div><h2 id="detTitle"></h2><div class="det-sub" id="detSub"></div></div><button class="ghost icon" id="detClose" type="button" aria-label="Close">✕</button></div>
+  <div class="drawer-body" id="detBody"></div>
+  <div class="drawer-foot det-actions" id="detActions"></div>
+</aside>
+
+<!-- Request inbox setup -->
+<aside class="drawer" id="inbox" aria-labelledby="inboxTitle" role="dialog" hidden>
+  <div class="drawer-head"><h2 id="inboxTitle">Request inbox</h2><button class="ghost icon" id="inboxClose" type="button" aria-label="Close">✕</button></div>
+  <form id="formInbox" class="drawer-body" autocomplete="off">
+    <p class="lead">Customers' TypX Pro sends activation requests to your private repository <strong>typx-requests</strong>. It needs its own small access key that can only file requests there. Every request is sealed, so only this portal can read it.</p>
+    <div class="readonly-block" id="inboxState"></div>
+    <ol class="steps">
+      <li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">GitHub → new fine-grained access key</a>.</li>
+      <li>Name: <em>TypX Request Inbox</em>. Expiration: 1 year (note the date).</li>
+      <li>Repository access: <em>Only select repositories</em> → <em>typx-requests</em> only.</li>
+      <li>Add permissions: <em>Issues</em> → <em>Read and write</em>. Nothing else.</li>
+      <li>Generate it, copy it and paste it below.</li>
+    </ol>
+    <label>Inbox access key<input id="inboxToken" type="password" required spellcheck="false" placeholder="github_pat_…"></label>
+    <label>It expires on<input id="inboxExp" type="date" required></label>
+    <p class="hint">The portal reminds you 30 days before. Then make a new key and paste it here; customers pick it up by themselves.</p>
+    <p class="error" id="inboxErr" role="alert"></p>
+  </form>
+  <div class="drawer-foot"><button class="ghost" type="button" id="inboxCancel">Cancel</button><button class="primary" type="submit" form="formInbox" id="inboxBtn">Save and open the inbox</button></div>
+</aside>
+
+<!-- History -->
 <aside class="drawer" id="history" aria-labelledby="histTitle" role="dialog" hidden>
   <div class="drawer-head"><h2 id="histTitle">History</h2><button class="ghost icon" id="histClose" type="button" aria-label="Close">✕</button></div>
   <ol class="history drawer-body" id="histList"></ol>

@@ -135,3 +135,67 @@ label.check input { width: auto; margin: 0; }
   .grid2 { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* ---- Navigation in the bar ---- */
+.bar { gap: 24px; }
+.brand { flex: none; }
+.nav { display: flex; gap: 2px; margin-right: auto; height: 100%; }
+.nav button { position: relative; display: inline-flex; align-items: center; gap: 8px; height: 100%; padding: 0 14px; border: 0; background: none; color: #a9b6c7; font-weight: 500; cursor: pointer; }
+.nav button:hover { color: #fff; }
+.nav button[aria-current="page"] { color: #fff; }
+.nav button[aria-current="page"]::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; border-radius: 2px; background: #e9c46a; }
+.count { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: #e9c46a; color: var(--navy); font-size: 12px; font-weight: 700; line-height: 20px; text-align: center; font-variant-numeric: tabular-nums; }
+.view-title { margin: 0 auto 0 0; font-size: 20px; }
+.notice { margin: 0 0 14px; padding: 10px 14px; border-radius: 10px; background: var(--warn-soft); color: var(--warn); font-size: 13px; }
+.notice button { margin-left: 8px; }
+
+/* ---- Requests ---- */
+.req-list { display: grid; gap: 12px; }
+.req { display: grid; grid-template-columns: 1fr auto; gap: 16px; padding: 18px 20px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; animation: fade 0.25s both; }
+.req-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.req-head b { font-size: 15px; }
+.req-meta { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--ink-2); font-size: 13px; }
+.req-meta a { color: var(--ink-2); text-decoration: none; }
+.req-meta a:hover { color: var(--blue); text-decoration: underline; }
+.req-wants { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { padding: 2px 9px; border-radius: 999px; background: var(--paper); border: 1px solid var(--line); font-size: 12px; color: var(--ink-2); }
+.req-note { margin-top: 10px; padding: 8px 10px; border-left: 3px solid var(--line); color: var(--ink-2); font-size: 13px; }
+.req-match { margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+.req-match b { color: var(--ink); }
+.req-side { display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; gap: 10px; }
+.req-side .when { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.req-side .btns { display: flex; gap: 6px; }
+.kind { padding: 2px 9px; border-radius: 6px; font-size: 12px; font-weight: 600; background: var(--blue-soft); color: var(--blue-d); }
+.kind.k-move { background: var(--warn-soft); color: var(--warn); }
+.kind.k-renew, .kind.k-upgrade { background: var(--ok-soft); color: var(--ok); }
+.card-empty { background: var(--card); border: 1px dashed var(--line); border-radius: 14px; }
+button.danger { border: 1px solid var(--line); background: var(--card); color: var(--bad); border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+button.danger:hover { border-color: var(--bad); }
+
+/* ---- Customers ---- */
+.s-suspended { color: #6b21a8; background: #f3e8ff; }
+.fill.s-suspended { background: #9333ea; }
+.customers tbody tr { cursor: pointer; }
+.code { font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
+
+/* ---- Customer page ---- */
+.drawer.wide { width: min(620px, 100vw); }
+.det-sub { margin-top: 3px; color: var(--muted); font-size: 13px; }
+.det-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; margin: 0 0 18px; background: var(--line); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.det-grid div { padding: 10px 14px; background: var(--card); }
+.det-grid dt { font-size: 12px; color: var(--muted); }
+.det-grid dd { margin: 2px 0 0; font-weight: 500; word-break: break-word; }
+.det-h { margin: 18px 0 8px; font-size: 13px; color: var(--ink-2); }
+.det-actions { flex-wrap: wrap; justify-content: flex-start; }
+.det-actions .spacer { flex: 1; }
+
+@media (max-width: 720px) {
+  .nav button { padding: 0 8px; }
+  .bar-actions #btnHistory { display: none; }
+  .req { grid-template-columns: 1fr; }
+  .req-side { align-items: flex-start; }
+  .det-grid { grid-template-columns: 1fr; }
+}
+
+.history { margin: 0; padding-left: 0; }
+#histList { padding: 20px 22px; }

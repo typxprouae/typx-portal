@@ -1,39 +1,52 @@
-/* TypX Pro Licence Portal. A static page: it talks only to the GitHub API, with an access key that is kept
- * encrypted in vault.json next to this page (AES-GCM, key derived from the portal password with PBKDF2), so any
- * browser only needs the password. Customer approvals
- * live in the private repository; GitHub Actions there signs each change and publishes the key. */
+/* TypX Pro Licence Portal. A static page that talks only to the GitHub API.
+ * - The portal's GitHub access key (and the request inbox's private key) are kept encrypted in vault.json next
+ *   to this page (AES-GCM, key from the portal password with PBKDF2), so any browser only needs the password.
+ * - Customers: approvals/*.json in the private repository typx-activation. GitHub Actions there signs every
+ *   change and publishes the key; the customer's TypX Pro picks it up by itself.
+ * - Requests: customers' TypX Pro files sealed requests (ECDH P-256 + AES-GCM) as issues in the private
+ *   repository typx-requests; only this portal can open them. */
 "use strict";
 (() => {
   const REPO = "typxprouae/typx-activation";
-  const API = "https://api.github.com";
   const PORTAL_REPO = "typxprouae/typx-portal";
+  const INBOX_REPO = "typxprouae/typx-requests";
+  const API = "https://api.github.com";
   const ITER = 600000;
   const IDLE_MS = 20 * 60 * 1000;
   const MODULES = [["queue", "Queue and tokens"], ["wallets", "Customer wallets"], ["commission", "Commission"], ["attendance", "Attendance"], ["leave", "Leave"]];
+  const KINDS = { new: "New activation", move: "Moved to a new PC", renew: "Renewal", upgrade: "More users, branches or modules" };
   const $ = (id) => document.getElementById(id);
   const enc = new TextEncoder();
   const dec = new TextDecoder();
+  const subtle = crypto.subtle;
 
-  let token = null;
+  let secrets = null; // { gh, inboxPriv (JWK), inboxPub }
+  let pw = null;
+  let vault = null;
   let customers = [];
+  let requests = [];
+  let inboxCfg = null;
   let filter = "all";
-  let editing = null;
+  let view = "customers";
+  let editing = null; // { mode, c, req }
   let idleTimer = 0;
-  let vault = null; // { salt, iv, ct, iter } from vault.json
+  let pollTimer = 0;
+  const token = () => secrets && secrets.gh;
 
-  /* ---------- small helpers ---------- */
+  /* ---------- helpers ---------- */
   const el = (tag, props = {}, ...kids) => {
     const n = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
+      if (v == null) continue;
       if (k === "class") n.className = v;
       else if (k === "text") n.textContent = v;
       else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
       else n.setAttribute(k, v);
     }
-    for (const k of kids) if (k != null) n.append(k);
+    for (const k of kids) if (k != null && k !== false) n.append(k);
     return n;
   };
-  const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+  const b64 = (buf) => { let s = ""; for (const x of new Uint8Array(buf)) s += String.fromCharCode(x); return btoa(s); };
   const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
   const utf8ToB64 = (s) => b64(enc.encode(s));
   const b64ToUtf8 = (s) => dec.decode(unb64(s.replace(/\s/g, "")));
@@ -41,39 +54,48 @@
   const today = () => new Date(Date.now() + 4 * 3600e3).toISOString().slice(0, 10); // UAE date
   const addMonths = (iso, m) => { const d = new Date(iso + "T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() + m); return d.toISOString().slice(0, 10); };
   const days = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 864e5);
-  const fmt = (iso) => (iso ? new Date(iso + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "—");
-  const toast = (msg) => { const t = $("toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("on"), 2600); };
+  const fmt = (iso) => (iso ? new Date(iso.slice(0, 10) + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "—");
+  const fmtTime = (iso) => new Date(iso).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+  const toast = (msg) => { const t = $("toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("on"), 3200); };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  async function sha256hex(s) { return [...new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(s)))].map((x) => x.toString(16).padStart(2, "0")).join(""); }
-  const keyIdOf = async (installId) => (await sha256hex(`typx-activation:${installId}`)).slice(0, 40);
+  async function sha256(s) { return new Uint8Array(await subtle.digest("SHA-256", enc.encode(s))); }
+  const hex = (u8) => [...u8].map((x) => x.toString(16).padStart(2, "0")).join("");
+  const keyIdOf = async (installId) => hex(await sha256(`typx-activation:${installId}`)).slice(0, 40);
   function parseRequest(code) {
     try {
-      const r = JSON.parse(dec.decode(unb64(b64url(code.trim()))));
+      const r = JSON.parse(dec.decode(unb64(b64url(String(code).trim()))));
       return r && r.c && r.i ? r : null;
     } catch { return null; }
   }
-
-  /* ---------- the access key, locked with the portal password ---------- */
-  async function deriveKey(pw, salt, iter = ITER) {
-    const base = await crypto.subtle.importKey("raw", enc.encode(pw), "PBKDF2", false, ["deriveKey"]);
-    return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: iter, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  const modsText = (m) => (!m || m.includes("all") ? "All modules" : m.map((x) => (MODULES.find(([k]) => k === x) || [x, x])[1]).join(", ") || "Core only");
+  const allMods = (m) => !m || m.includes("all") || MODULES.every(([k]) => m.includes(k));
+  /** Light encoding of the inbox key on the public key site (same as TypX Pro's request.ts). */
+  async function mask(text) {
+    const k = await sha256("typx-inbox-v1");
+    const b = enc.encode(text).map((x, i) => x ^ k[i % k.length]);
+    return b64(b).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
-  /** Locks the access key with the password and saves it as vault.json in the portal repository. */
-  async function lockToken(tok, pw) {
+
+  /* ---------- the vault: secrets locked with the portal password ---------- */
+  async function deriveKey(password, salt, iter = ITER) {
+    const base = await subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveKey"]);
+    return subtle.deriveKey({ name: "PBKDF2", salt, iterations: iter, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  }
+  async function saveSecrets(next, password) {
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await deriveKey(pw, salt), enc.encode(tok));
+    const ct = await subtle.encrypt({ name: "AES-GCM", iv }, await deriveKey(password, salt), enc.encode(JSON.stringify(next)));
     const blob = { v: 1, iter: ITER, salt: b64(salt), iv: b64(iv), ct: b64(ct) };
-    const cur = await gh(`/repos/${PORTAL_REPO}/contents/vault.json`, {}, tok);
-    const r = await gh(`/repos/${PORTAL_REPO}/contents/vault.json`, { method: "PUT", body: JSON.stringify({ message: "Portal access key (encrypted)", content: utf8ToB64(JSON.stringify(blob) + "\n"), ...(cur ? { sha: cur.sha } : {}) }) }, tok);
+    const cur = await gh(`/repos/${PORTAL_REPO}/contents/vault.json`, {}, next.gh);
+    const r = await gh(`/repos/${PORTAL_REPO}/contents/vault.json`, { method: "PUT", body: JSON.stringify({ message: "Portal secrets (encrypted)", content: utf8ToB64(JSON.stringify(blob) + "\n"), ...(cur ? { sha: cur.sha } : {}) }) }, next.gh);
     if (!r) throw new Error("The access key cannot write to typx-portal. Add typx-portal to its repositories (Contents: Read and write).");
     vault = blob;
   }
-  async function unlockToken(pw) {
+  async function openVault(password) {
     if (!vault) return null;
     try {
-      const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(vault.iv) }, await deriveKey(pw, unb64(vault.salt), vault.iter || ITER), unb64(vault.ct));
-      return dec.decode(pt);
+      const pt = dec.decode(await subtle.decrypt({ name: "AES-GCM", iv: unb64(vault.iv) }, await deriveKey(password, unb64(vault.salt), vault.iter || ITER), unb64(vault.ct)));
+      return pt.startsWith("{") ? JSON.parse(pt) : { gh: pt };
     } catch { return null; }
   }
   async function loadVault() {
@@ -83,16 +105,30 @@
     } catch { vault = null; }
   }
 
+  /* ---------- sealed requests ---------- */
+  async function newInboxKeys() {
+    const kp = await subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+    return { inboxPriv: await subtle.exportKey("jwk", kp.privateKey), inboxPub: b64(await subtle.exportKey("raw", kp.publicKey)) };
+  }
+  async function openSealed(sealed) {
+    const priv = await subtle.importKey("jwk", secrets.inboxPriv, { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+    const epk = await subtle.importKey("raw", unb64(sealed.epk), { name: "ECDH", namedCurve: "P-256" }, false, []);
+    const bits = await subtle.deriveBits({ name: "ECDH", public: epk }, priv, 256);
+    const hk = await subtle.importKey("raw", bits, "HKDF", false, ["deriveKey"]);
+    const aes = await subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: enc.encode("typx-request-v1") }, hk, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    return JSON.parse(dec.decode(await subtle.decrypt({ name: "AES-GCM", iv: unb64(sealed.iv) }, aes, unb64(sealed.ct))));
+  }
+
   /* ---------- GitHub ---------- */
-  async function gh(path, opts = {}, tok = token) {
+  async function gh(path, opts = {}, tok = token()) {
     const res = await fetch(API + path, {
       ...opts,
       cache: "no-store",
       headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", Authorization: `Bearer ${tok}`, ...(opts.body ? { "Content-Type": "application/json" } : {}) },
     });
     if (res.status === 404) return null;
-    if (res.status === 401) throw new Error("GitHub refused the access key (it may have expired). Use Account → Forget this device and set it up again.");
-    if (res.status === 403) throw new Error("The access key has no permission for this. It needs Contents: Read and write on typx-activation.");
+    if (res.status === 401) throw new Error("GitHub refused the access key (it may have expired). Use Account → Remove portal access and set it up again.");
+    if (res.status === 403) throw new Error("The access key has no permission for this. It needs Contents and Issues: Read and write.");
     if (!res.ok) throw new Error(`GitHub error ${res.status}: ${(await res.text()).slice(0, 160)}`);
     return res.status === 204 ? {} : res.json();
   }
@@ -105,17 +141,35 @@
   /* ---------- status of one customer ---------- */
   function statusOf(a) {
     if (!a.issued || (a.revision ?? 1) !== (a.issuedRevision ?? 1)) return { key: "pending", label: "Signing…" };
+    if (a.suspended) return { key: "suspended", label: "Suspended", left: days(today(), a.expiresAt) };
     const left = days(today(), a.expiresAt);
     if (left < 0) return -left <= (a.graceDays ?? 7) ? { key: "grace", label: "In grace", left } : { key: "expired", label: "Expired", left };
     if (left <= 30) return { key: "expiring", label: "Expiring soon", left };
     return { key: "active", label: "Active", left };
   }
+  function nextClientId() {
+    let max = 10000;
+    for (const c of customers) { const m = /^TRXN-(\d+)$/.exec(c.code); if (m) max = Math.max(max, Number(m[1])); }
+    return `TRXN-${max + 1}`;
+  }
 
   /* ---------- views ---------- */
-  function show(view) {
-    for (const v of ["viewSetup", "viewLogin", "viewMain"]) $(v).hidden = v !== view;
-    $("barActions").hidden = view !== "viewMain";
+  function show(v) {
+    for (const id of ["viewSetup", "viewLogin", "viewCustomers", "viewRequests"]) $(id).hidden = id !== v;
+    const inside = v === "viewCustomers" || v === "viewRequests";
+    $("barActions").hidden = !inside;
+    $("nav").hidden = !inside;
   }
+  function go(v) {
+    view = v;
+    for (const b of $("nav").querySelectorAll("button")) {
+      if (b.dataset.view === v) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    }
+    show(v === "requests" ? "viewRequests" : "viewCustomers");
+  }
+  $("nav").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) go(b.dataset.view); });
+
   async function start() {
     await loadVault();
     if (!vault) { show("viewSetup"); $("setupToken").focus(); return; }
@@ -124,33 +178,32 @@
     $("loginPw").focus();
   }
   function lock(msg) {
-    token = null;
-    customers = [];
-    $("rows").replaceChildren();
+    secrets = null; pw = null; customers = []; requests = [];
+    clearInterval(pollTimer);
+    $("rows").replaceChildren(); $("reqList").replaceChildren();
     closeDrawers();
-    start();
-    if (msg) $("loginErr").textContent = msg;
+    start().then(() => { if (msg) $("loginErr").textContent = msg; });
   }
   function bumpIdle() {
     clearTimeout(idleTimer);
-    if (token) idleTimer = setTimeout(() => lock("Locked after 20 minutes without activity."), IDLE_MS);
+    if (secrets) idleTimer = setTimeout(() => lock("Locked after 20 minutes without activity."), IDLE_MS);
   }
   ["click", "keydown"].forEach((e) => document.addEventListener(e, bumpIdle, { passive: true }));
 
   $("formSetup").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const tok = $("setupToken").value.trim(), pw = $("setupPw").value, pw2 = $("setupPw2").value;
+    const tok = $("setupToken").value.trim(), p1 = $("setupPw").value, p2 = $("setupPw2").value;
     $("setupErr").textContent = "";
-    if (pw.length < 12) return ($("setupErr").textContent = "Choose a password of at least 12 characters.");
-    if (pw !== pw2) return ($("setupErr").textContent = "The two passwords are not the same.");
+    if (p1.length < 12) return ($("setupErr").textContent = "Choose a password of at least 12 characters.");
+    if (p1 !== p2) return ($("setupErr").textContent = "The two passwords are not the same.");
     $("setupBtn").disabled = true;
     try {
-      const repo = await gh(`/repos/${REPO}`, {}, tok);
-      if (!repo) throw new Error("This access key cannot see typx-activation. Check that you chose that repository.");
+      if (!(await gh(`/repos/${REPO}`, {}, tok))) throw new Error("This access key cannot see typx-activation. Check that you chose that repository.");
       if (!(await gh(`/repos/${PORTAL_REPO}`, {}, tok))) throw new Error("This access key cannot see typx-portal. Add it under Repository access.");
-      await lockToken(tok, pw);
+      const next = { gh: tok };
+      await saveSecrets(next, p1);
       $("setupToken").value = $("setupPw").value = $("setupPw2").value = "";
-      token = tok;
+      secrets = next; pw = p1;
       enter();
     } catch (err) {
       $("setupErr").textContent = err.message;
@@ -164,27 +217,37 @@
     e.preventDefault();
     $("loginErr").textContent = "";
     $("loginBtn").disabled = true;
-    const tok = await unlockToken($("loginPw").value);
+    const p = $("loginPw").value;
+    const s = await openVault(p);
     $("loginBtn").disabled = false;
-    if (!tok) {
+    if (!s) {
       failures++;
       $("loginErr").textContent = failures >= 5 ? "Wrong password. Wait a moment before trying again." : "Wrong password.";
       if (failures >= 5) { $("loginBtn").disabled = true; setTimeout(() => ($("loginBtn").disabled = false), 30000); failures = 0; }
       return;
     }
     failures = 0;
-    token = tok;
+    secrets = s; pw = p;
     $("loginPw").value = "";
     enter();
   });
 
   async function enter() {
-    show("viewMain");
+    go(view);
     bumpIdle();
     await load();
+    clearInterval(pollTimer);
+    pollTimer = setInterval(() => secrets && loadRequests().then(renderRequests), 120000);
+  }
+  async function load() {
+    await Promise.all([loadCustomers(), loadInboxCfg()]);
+    render();
+    await loadRequests();
+    renderRequests();
   }
 
-  async function load() {
+  /* ---------- customers ---------- */
+  async function loadCustomers() {
     $("mainErr").textContent = "";
     $("empty").hidden = false;
     $("empty").textContent = "Loading customers…";
@@ -197,111 +260,190 @@
         try {
           const a = JSON.parse(r.text);
           const req = parseRequest(a.request || "");
-          return { path: f.path, sha: r.sha, a, code: a.companyCode || req?.c || "—", installId: a.installId || req?.i || "" };
+          return { path: f.path, sha: r.sha, a, code: a.companyCode || (req && req.c) || "—", installId: a.installId || (req && req.i) || "" };
         } catch { return null; }
       }))).filter(Boolean);
-      render();
     } catch (err) {
       $("empty").hidden = true;
       $("mainErr").textContent = err.message;
     }
   }
 
-  const TABS = [["all", "All"], ["active", "Active"], ["expiring", "Expiring soon"], ["grace", "In grace"], ["expired", "Expired"], ["pending", "Signing"]];
+  const TABS = [["all", "All"], ["active", "Active"], ["expiring", "Expiring soon"], ["grace", "In grace"], ["expired", "Expired"], ["suspended", "Suspended"], ["pending", "Signing"]];
   function render() {
     const counts = { all: customers.length };
     for (const c of customers) { const k = statusOf(c.a).key; counts[k] = (counts[k] || 0) + 1; }
+    if (filter !== "all" && !counts[filter]) filter = "all";
     $("tabs").replaceChildren(...TABS.filter(([k]) => k === "all" || counts[k]).map(([k, label]) =>
       el("button", { type: "button", role: "tab", "aria-selected": String(filter === k), onclick: () => { filter = k; render(); } }, label, el("span", { class: "n", text: String(counts[k] || 0) }))));
     const q = $("search").value.trim().toLowerCase();
     const shown = customers
       .filter((c) => filter === "all" || statusOf(c.a).key === filter)
-      .filter((c) => !q || (c.a.licensee || "").toLowerCase().includes(q) || c.code.toLowerCase().includes(q))
+      .filter((c) => !q || [c.a.licensee, c.code, c.a.phone, c.a.email, c.a.contact].some((x) => (x || "").toLowerCase().includes(q)))
       .sort((x, y) => (x.a.expiresAt || "").localeCompare(y.a.expiresAt || ""));
     $("rows").replaceChildren(...shown.map(row));
     $("empty").hidden = shown.length > 0;
-    $("empty").textContent = customers.length ? "No customers match." : "No customers yet. Click New activation when a customer sends their activation request code.";
+    $("empty").textContent = customers.length ? "No customers match." : "No customers yet. New requests from TypX Pro appear under Requests.";
   }
-
   function bar(key, pct) {
     const f = el("div", { class: `fill s-${key}` });
-    f.style.width = `${pct}%`; // set through the style object: allowed by the page's security policy
+    f.style.width = `${pct}%`; // through the style object: allowed by the page's security policy
     return f;
   }
-  function row(c) {
-    const a = c.a, st = statusOf(a);
+  function lifeCell(a, st) {
     const start = a.validFrom || a.issued || today();
     const total = Math.max(1, days(start, a.expiresAt));
     const pct = st.key === "pending" ? 0 : Math.max(0, Math.min(100, Math.round(((st.left ?? 0) / total) * 100)));
     const leftText = st.key === "pending" ? "waiting for GitHub" : st.left >= 0 ? `${st.left} days left` : `${-st.left} days ago`;
-    const mods = !a.modules || a.modules.includes("all") ? "All modules" : a.modules.map((m) => (MODULES.find(([k]) => k === m) || [m, m])[1]).join(", ") || "Core only";
-    return el("tr", {},
-      el("td", { class: "who" }, el("b", { text: a.licensee || "—" }), el("span", { text: `${c.code} · ${a.edition === "premium" ? "Premium" : "Standard"}` })),
+    return el("div", { class: "life" },
+      el("div", { class: "life-top" }, el("span", { class: "d", text: `Until ${fmt(a.expiresAt)}` }), el("span", { class: "left", text: leftText })),
+      el("div", { class: "track" }, bar(st.key, pct)));
+  }
+  function row(c) {
+    const a = c.a, st = statusOf(a);
+    const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+    return el("tr", { onclick: () => openDetail(c) },
+      el("td", { class: "who" }, el("b", { text: a.licensee || "—" }), el("span", { class: "code", text: `${c.code} · ${a.edition === "premium" ? "Premium" : "Standard"}` })),
       el("td", {}, el("span", { class: `pill s-${st.key}`, text: st.label })),
-      el("td", {}, el("div", { class: "life" },
-        el("div", { class: "life-top" }, el("span", { class: "d", text: `Until ${fmt(a.expiresAt)}` }), el("span", { class: "left", text: leftText })),
-        el("div", { class: "track" }, bar(st.key, pct)))),
+      el("td", {}, lifeCell(a, st)),
       el("td", { class: "num", text: a.maxUsers ? String(a.maxUsers) : "Unlimited" }),
       el("td", { class: "num", text: a.maxBranches ? String(a.maxBranches) : "Unlimited" }),
-      el("td", { class: "mods-cell", text: mods }),
+      el("td", { class: "mods-cell", text: modsText(a.modules) }),
       el("td", { class: "row-actions" },
-        el("button", { type: "button", onclick: () => openDrawer(c, "renew") }, "Renew"),
-        " ",
-        el("button", { type: "button", onclick: () => openDrawer(c, "change") }, "Change")));
+        el("button", { type: "button", onclick: stop(() => openDrawer("renew", c)) }, "Renew"), " ",
+        el("button", { type: "button", onclick: stop(() => openDrawer("change", c)) }, "Change")));
   }
   $("search").addEventListener("input", render);
 
-  /* ---------- activate / change drawer ---------- */
+  /* ---------- customer page ---------- */
+  async function openDetail(c) {
+    const a = c.a, st = statusOf(a);
+    $("detTitle").textContent = a.licensee || "—";
+    $("detSub").replaceChildren(`Client ID ${c.code} · `, el("span", { class: `pill s-${st.key}`, text: st.label }));
+    const item = (k, v) => el("div", {}, el("dt", { text: k }), el("dd", {}, v || "—"));
+    const link = (href, text) => (text ? el("a", { href, text }) : null);
+    $("detBody").replaceChildren(
+      el("dl", { class: "det-grid" },
+        item("Valid until", `${fmt(a.expiresAt)}${st.left != null ? ` (${st.left >= 0 ? `${st.left} days left` : `${-st.left} days ago`})` : ""}`),
+        item("Edition", a.edition === "premium" ? "Premium" : "Standard"),
+        item("Users", a.maxUsers ? String(a.maxUsers) : "Unlimited"),
+        item("Branches", a.maxBranches ? String(a.maxBranches) : "Unlimited"),
+        item("Modules", modsText(a.modules)),
+        item("Grace days", String(a.graceDays ?? 7)),
+        item("Contact", a.contact),
+        item("Mobile", link(`tel:${(a.phone || "").replace(/[^+0-9]/g, "")}`, a.phone)),
+        item("Email", link(`mailto:${a.email || ""}`, a.email)),
+        item("Customer since", fmt(a.createdAt || a.issued)),
+        item("PCs moved", a.previousInstallIds && a.previousInstallIds.length ? String(a.previousInstallIds.length) : "None"),
+        item("Private note", a.note)),
+      el("h3", { class: "det-h", text: "History" }),
+      el("ol", { class: "history", id: "detHist" }, el("li", { class: "t", text: "Loading…" })));
+    const btn = (label, fn, cls = "ghost") => el("button", { type: "button", class: cls, onclick: fn }, label);
+    $("detActions").replaceChildren(
+      btn("Renew", () => openDrawer("renew", c), "primary"),
+      btn("Change", () => openDrawer("change", c)),
+      btn("Move to new PC", () => openDrawer("move", c)),
+      btn("Copy key", () => copyKey(c)),
+      el("span", { class: "spacer" }),
+      a.suspended ? btn("Resume", () => setSuspended(c, false)) : btn("Suspend", () => setSuspended(c, true), "danger"));
+    $("scrim").hidden = false;
+    $("detail").hidden = false;
+    try {
+      const commits = (await gh(`/repos/${REPO}/commits?path=${encodeURIComponent(c.path)}&per_page=30`)) || [];
+      $("detHist").replaceChildren(...commits.map((x) => el("li", {},
+        el("div", { class: "m", text: x.commit.message.split("\n")[0].replace(/^Issue licence keys$/, "GitHub signed the licence") }),
+        el("div", { class: "t", text: fmtTime(x.commit.author.date) }))));
+    } catch (err) { $("detHist").replaceChildren(el("li", { class: "m", text: err.message })); }
+  }
+  async function copyKey(c) {
+    const k = await readFile(`site/keys/${await keyIdOf(c.installId)}.txt`).catch(() => null);
+    if (!k) return toast("No key yet. GitHub is still signing it.");
+    await navigator.clipboard.writeText(k.text.trim());
+    toast("Licence key copied (for a customer without internet)");
+  }
+  async function setSuspended(c, on) {
+    if (!confirm(on ? `Suspend ${c.a.licensee}? Their TypX Pro turns read-only at its next online check (within a day, or at once when they open the Licence page).` : `Resume ${c.a.licensee}?`)) return;
+    try {
+      const fresh = await readFile(c.path);
+      const cur = JSON.parse(fresh.text);
+      const next = { ...cur, revision: (cur.revision ?? 1) + 1, changedAt: today() };
+      if (on) next.suspended = true; else delete next.suspended;
+      await writeFile(c.path, JSON.stringify(next, null, 2) + "\n", `${on ? "Suspend" : "Resume"} ${cur.licensee} (${c.code})`, fresh.sha);
+      toast(on ? "Suspended. GitHub is issuing the key." : "Resumed. GitHub is issuing the key.");
+      closeDrawers();
+      await loadCustomers(); render();
+    } catch (err) { toast(err.message); }
+  }
+
+  /* ---------- activate / renew / change / move ---------- */
   $("mList").replaceChildren(...MODULES.map(([k, label]) => el("label", { class: "check" }, el("input", { type: "checkbox", value: k }), label)));
   const modBoxes = () => [...$("mList").querySelectorAll("input")];
   $("mAll").addEventListener("change", () => { for (const b of modBoxes()) { b.disabled = $("mAll").checked; if ($("mAll").checked) b.checked = true; } });
   $("quick").addEventListener("click", (e) => {
-    const m = Number(e.target.dataset?.add);
+    const m = Number(e.target.dataset && e.target.dataset.add);
     if (!m) return;
-    const from = editing && editing.a.expiresAt > today() ? editing.a.expiresAt : today();
-    $("fExp").value = addMonths(from, m);
+    const cur = editing && editing.c && editing.c.a.expiresAt;
+    $("fExp").value = addMonths(cur && cur > today() ? cur : today(), m);
   });
   $("fReq").addEventListener("input", () => {
     const r = parseRequest($("fReq").value);
     $("reqInfo").textContent = $("fReq").value.trim() ? (r ? `Company code ${r.c}, requested ${fmt(r.t)}` : "This is not a valid request code.") : "";
   });
 
-  function openDrawer(c, mode) {
-    editing = c;
+  /** mode: new | renew | change | move. req: an opened request from the inbox (fills the form). */
+  function openDrawer(mode, c = null, req = null) {
+    $("detail").hidden = true;
+    editing = { mode, c, req };
     $("formErr").textContent = "";
     $("issueBox").hidden = true;
     $("saveBtn").disabled = false;
-    $("drawerTitle").textContent = !c ? "New activation" : mode === "renew" ? `Renew ${c.a.licensee}` : `Change ${c.a.licensee}`;
-    $("saveBtn").textContent = !c ? "Activate" : mode === "renew" ? "Renew" : "Save changes";
-    $("reqWrap").hidden = !!c;
+    const name = c ? c.a.licensee : "";
+    $("drawerTitle").textContent = { new: "New activation", renew: `Renew ${name}`, change: `Change ${name}`, move: `Move ${name} to a new PC` }[mode];
+    $("saveBtn").textContent = { new: "Activate", renew: "Renew", change: "Save changes", move: "Move licence" }[mode];
+    const needCode = mode === "new" || mode === "move";
+    $("reqWrap").hidden = !needCode;
     $("reqFixed").hidden = !c;
+    if (c) $("reqFixed").replaceChildren("Client ID ", el("b", { text: c.code }), mode === "move"
+      ? ". Paste the new PC's request code (or use the customer's request). The old PC switches to read-only when the new key is published."
+      : ". A new key is issued for the same PC; the customer does not need to send anything.");
+    $("fromRequest").hidden = !req;
+    if (req) $("fromRequest").replaceChildren(`From ${req.body.contact || "the customer"}'s request, ${fmtTime(req.created)}. It is marked approved when you save.`);
     const a = c ? c.a : { edition: "standard", graceDays: 7, maxUsers: 5, maxBranches: 1, modules: ["all"], expiresAt: addMonths(today(), 12) };
-    if (c) $("reqFixed").replaceChildren("Company code ", el("b", { text: c.code }), ". A new key is issued for the same installation, so the customer does not need to send a new code.");
-    $("fReq").value = ""; $("reqInfo").textContent = "";
-    $("fName").value = a.licensee || "";
+    const r = req ? req.body : null;
+    $("fReq").value = needCode && r ? r.request || "" : "";
+    $("fReq").readOnly = !!(needCode && r && r.request);
+    $("fReq").dispatchEvent(new Event("input"));
+    $("fName").value = (r && mode === "new" && r.company) || a.licensee || (r && r.company) || "";
+    $("fContact").value = (r && r.contact) || a.contact || "";
+    $("fPhone").value = (r && r.mobile) || a.phone || "";
+    $("fEmail").value = (r && r.email) || a.email || "";
     $("fEdition").value = a.edition || "standard";
     $("fGrace").value = a.graceDays ?? 7;
-    $("fExp").value = mode === "renew" ? addMonths(a.expiresAt > today() ? a.expiresAt : today(), 12) : a.expiresAt;
-    $("fUsers").value = a.maxUsers ?? 0;
-    $("fBranches").value = a.maxBranches ?? 0;
-    const all = !a.modules || a.modules.includes("all");
+    $("fExp").value = mode === "renew" ? addMonths(a.expiresAt > today() ? a.expiresAt : today(), 12) : a.expiresAt && a.expiresAt > today() ? a.expiresAt : addMonths(today(), 12);
+    // What the customer asked for fills the package; existing limits are never lowered by a request.
+    const wants = r && mode !== "move";
+    $("fUsers").value = wants && r.users ? Math.max(r.users, mode === "new" ? 0 : a.maxUsers || 0) : a.maxUsers ?? 0;
+    $("fBranches").value = wants && r.branches ? Math.max(r.branches, mode === "new" ? 0 : a.maxBranches || 0) : a.maxBranches ?? 0;
+    const mods = wants && r.modules ? r.modules : a.modules;
+    const all = allMods(mods);
     $("mAll").checked = all;
-    for (const b of modBoxes()) { b.checked = all || a.modules.includes(b.value); b.disabled = all; }
-    $("fPhone").value = a.phone || "";
-    $("fNote").value = a.note || "";
+    for (const b of modBoxes()) { b.checked = all || mods.includes(b.value); b.disabled = all; }
+    $("fNote").value = a.note || (r && r.note ? `Customer: ${r.note}`.slice(0, 200) : "");
     $("scrim").hidden = false;
     $("drawer").hidden = false;
-    (c ? $("fExp") : $("fReq")).focus();
+    (needCode && !$("fReq").value ? $("fReq") : $("fExp")).focus();
   }
-  function closeDrawers() { $("drawer").hidden = $("history").hidden = $("scrim").hidden = true; editing = null; }
-  $("btnNew").addEventListener("click", () => openDrawer(null));
-  for (const id of ["drawerClose", "drawerCancel", "histClose", "scrim"]) $(id).addEventListener("click", closeDrawers);
+  function closeDrawers() { for (const id of ["drawer", "history", "detail", "inbox", "scrim"]) $(id).hidden = true; editing = null; }
+  $("btnNew").addEventListener("click", () => openDrawer("new"));
+  for (const id of ["drawerClose", "drawerCancel", "histClose", "detClose", "inboxClose", "inboxCancel", "scrim"]) $(id).addEventListener("click", closeDrawers);
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeDrawers(); $("menu").hidden = true; } });
 
   const slug = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "customer";
 
   $("formLic").addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (!editing) return;
+    const { mode, c, req: fromReq } = editing;
     $("formErr").textContent = "";
     const name = $("fName").value.trim();
     const exp = $("fExp").value;
@@ -312,39 +454,56 @@
       licensee: name, edition: $("fEdition").value, expiresAt: exp, modules,
       maxUsers: Math.max(0, parseInt($("fUsers").value, 10) || 0), maxBranches: Math.max(0, parseInt($("fBranches").value, 10) || 0),
       graceDays: Math.max(0, Math.min(60, parseInt($("fGrace").value, 10) || 0)),
-      phone: $("fPhone").value.trim() || undefined, note: $("fNote").value.trim() || undefined,
+      contact: $("fContact").value.trim() || undefined, phone: $("fPhone").value.trim() || undefined, email: $("fEmail").value.trim() || undefined,
+      note: $("fNote").value.trim() || undefined,
     };
-    let path, sha, approval, message, installId;
-    if (!editing) {
+    let path, sha, approval, message, installId, code;
+    if (mode === "new") {
       const req = parseRequest($("fReq").value);
       if (!req) return ($("formErr").textContent = "Paste the customer's activation request code.");
-      const same = customers.find((c) => c.installId === req.i);
-      if (same) return ($("formErr").textContent = `This installation is already a customer (${same.a.licensee}). Use Renew or Change on its row.`);
+      const same = customers.find((x) => x.installId === req.i);
+      if (same) return ($("formErr").textContent = `This PC is already a customer (${same.a.licensee}, ${same.code}). Use Renew or Change.`);
+      // The Client ID: a trial company gets the next free number; a company that already has its own keeps it.
+      code = req.c.startsWith("DEMO-") || customers.some((x) => x.code === req.c) ? nextClientId() : req.c;
       installId = req.i;
-      path = `approvals/${slug(name)}-${req.c.toLowerCase()}.json`;
-      if (customers.some((c) => c.path === path)) path = path.replace(/\.json$/, `-${Date.now().toString(36)}.json`);
-      approval = { request: $("fReq").value.trim(), ...fields, revision: 1, createdAt: today() };
-      message = `Activate ${name} (${req.c}) until ${exp}`;
+      path = `approvals/${slug(name)}-${code.toLowerCase()}.json`;
+      if (customers.some((x) => x.path === path)) path = path.replace(/\.json$/, `-${Date.now().toString(36)}.json`);
+      approval = { request: $("fReq").value.trim(), companyCode: code, ...fields, revision: 1, createdAt: today() };
+      message = `Activate ${name} (${code}) until ${exp}`;
     } else {
-      const fresh = await readFile(editing.path).catch(() => null);
-      const cur = fresh ? JSON.parse(fresh.text) : editing.a;
-      path = editing.path; sha = fresh ? fresh.sha : editing.sha; installId = editing.installId;
+      const fresh = await readFile(c.path).catch(() => null);
+      const cur = fresh ? JSON.parse(fresh.text) : c.a;
+      path = c.path; sha = fresh ? fresh.sha : c.sha; installId = c.installId; code = c.code;
       approval = { ...cur, ...fields, revision: (cur.revision ?? 1) + 1, changedAt: today() };
-      const diffs = [];
-      if (cur.expiresAt !== exp) diffs.push(`until ${exp}`);
-      if ((cur.maxUsers ?? 0) !== fields.maxUsers) diffs.push(`users ${cur.maxUsers || "∞"} → ${fields.maxUsers || "∞"}`);
-      if ((cur.maxBranches ?? 0) !== fields.maxBranches) diffs.push(`branches ${cur.maxBranches || "∞"} → ${fields.maxBranches || "∞"}`);
-      if (JSON.stringify(cur.modules) !== JSON.stringify(modules)) diffs.push("modules changed");
-      if (cur.edition !== fields.edition) diffs.push(`edition ${fields.edition}`);
-      message = `Update ${name}: ${diffs.join(", ") || "details"}`;
+      if (mode === "move") {
+        const req = parseRequest($("fReq").value);
+        if (!req) return ($("formErr").textContent = "Paste the new PC's activation request code.");
+        if (req.i === c.installId) return ($("formErr").textContent = "This request is from the same PC. Use Renew or Change instead.");
+        const other = customers.find((x) => x.installId === req.i && x.path !== c.path);
+        if (other) return ($("formErr").textContent = `That PC already belongs to ${other.a.licensee}.`);
+        approval.request = $("fReq").value.trim();
+        approval.previousInstallIds = [...new Set([...(cur.previousInstallIds || []), c.installId].filter(Boolean))];
+        approval.movedAt = today();
+        installId = req.i;
+        message = `Move ${name} (${code}) to a new PC`;
+      } else {
+        const diffs = [];
+        if (cur.expiresAt !== exp) diffs.push(`until ${exp}`);
+        if ((cur.maxUsers ?? 0) !== fields.maxUsers) diffs.push(`users ${cur.maxUsers || "∞"} → ${fields.maxUsers || "∞"}`);
+        if ((cur.maxBranches ?? 0) !== fields.maxBranches) diffs.push(`branches ${cur.maxBranches || "∞"} → ${fields.maxBranches || "∞"}`);
+        if (JSON.stringify(cur.modules) !== JSON.stringify(modules)) diffs.push("modules changed");
+        if (cur.edition !== fields.edition) diffs.push(`edition ${fields.edition}`);
+        message = `${mode === "renew" ? "Renew" : "Update"} ${name} (${code}): ${diffs.join(", ") || "details"}`;
+      }
     }
     for (const k of Object.keys(approval)) if (approval[k] === undefined) delete approval[k];
     $("saveBtn").disabled = true;
     try {
       await writeFile(path, JSON.stringify(approval, null, 2) + "\n", message, sha);
-      toast(editing ? "Saved. GitHub is issuing the new key." : "Saved. GitHub is signing the licence.");
+      if (fromReq) await closeRequest(fromReq, "completed", `Approved (${code}).`).catch(() => {});
+      toast(mode === "new" ? `Saved as ${code}. GitHub is signing the licence.` : "Saved. GitHub is issuing the new key.");
       await waitForKey(path, approval.revision, installId);
-      await load();
+      await loadCustomers(); render();
     } catch (err) {
       $("formErr").textContent = err.message;
       $("saveBtn").disabled = false;
@@ -359,7 +518,7 @@
     box.replaceChildren(el("span", { class: "spinner" }), "Signing on GitHub. This takes about a minute; you can close this panel.");
     for (let i = 0; i < 40; i++) {
       await sleep(i < 2 ? 15000 : 6000);
-      if (!token) return;
+      if (!secrets) return;
       const f = await readFile(path).catch(() => null);
       const a = f ? JSON.parse(f.text) : null;
       if (a && a.issued && a.issuedRevision === revision) {
@@ -368,7 +527,7 @@
         box.className = "issue done";
         box.replaceChildren(
           el("b", { text: "Done. " }),
-          `${a.licensee} is licensed until ${fmt(a.expiresAt)}. Their TypX Pro picks it up by itself within the day, or at once with Check online activation on its Licence page.`,
+          `${a.licensee} (Client ID ${a.companyCode}) is licensed until ${fmt(a.expiresAt)}. Their TypX Pro activates by itself within a minute while its request page is open, otherwise within the day.`,
           key ? el("div", { class: "key", text: key }) : null,
           key ? el("button", { type: "button", class: "ghost copy", onclick: async () => { await navigator.clipboard.writeText(key); toast("Licence key copied"); } }, "Copy key (for a customer without internet)") : null);
         $("saveBtn").disabled = false;
@@ -380,6 +539,132 @@
     $("saveBtn").disabled = false;
   }
 
+  /* ---------- requests ---------- */
+  async function loadInboxCfg() {
+    const f = await readFile("site/inbox.json").catch(() => null);
+    try { inboxCfg = f ? { ...JSON.parse(f.text), sha: f.sha } : null; } catch { inboxCfg = null; }
+  }
+  const inboxOpen = () => !!(secrets && secrets.inboxPriv && inboxCfg);
+  async function loadRequests() {
+    $("reqErr").textContent = "";
+    if (!inboxOpen()) { requests = []; return; }
+    try {
+      const list = await gh(`/repos/${INBOX_REPO}/issues?state=open&per_page=100`);
+      if (!list) throw new Error("The portal's access key cannot read typx-requests. On GitHub, edit the key: add typx-requests and Issues: Read and write.");
+      requests = await Promise.all(list.filter((i) => !i.pull_request).map(async (i) => {
+        const m = /```typx-request\n([\s\S]*?)\n```/.exec(i.body || "");
+        try { return { number: i.number, created: i.created_at, body: await openSealed(JSON.parse(m[1])) }; }
+        catch { return { number: i.number, created: i.created_at, body: null }; }
+      }));
+    } catch (err) { $("reqErr").textContent = err.message; requests = []; }
+  }
+  function matchOf(b) {
+    const req = parseRequest(b.request || "");
+    if (b.kind === "move") return customers.find((c) => c.code.toUpperCase() === String(b.clientId || "").toUpperCase()) || null;
+    return customers.find((c) => req && c.installId === req.i) || null;
+  }
+  function renderRequests() {
+    const n = requests.filter((r) => r.body).length;
+    $("reqCount").hidden = !n;
+    $("reqCount").textContent = String(n);
+    const open = inboxOpen();
+    const soon = open && inboxCfg.exp && days(today(), inboxCfg.exp) <= 30;
+    $("inboxNotice").hidden = open && !soon;
+    $("inboxNotice").replaceChildren(
+      !open ? "The request inbox is not open yet, so customers cannot send requests." : `The inbox access key expires on ${fmt(inboxCfg.exp)}. Make a new one so requests keep arriving.`,
+      el("button", { type: "button", class: "ghost", onclick: openInbox }, !open ? "Open the inbox" : "Replace the key"));
+    $("reqList").replaceChildren(...requests.map(reqCard));
+    $("reqEmpty").hidden = requests.length > 0 || !open;
+    $("reqEmpty").textContent = "No requests waiting. When a customer clicks Activate now in TypX Pro, it appears here.";
+  }
+  function reqCard(r) {
+    if (!r.body) return el("article", { class: "req" }, el("div", {}, el("b", { text: `Request #${r.number}` }), el("div", { class: "req-meta", text: "This request cannot be opened (sent before the inbox was set up again, or not from TypX Pro)." })),
+      el("div", { class: "req-side" }, el("span", { class: "when", text: fmtTime(r.created) }), el("div", { class: "btns" }, el("button", { type: "button", class: "danger", onclick: () => rejectRequest(r, true) }, "Remove"))));
+    const b = r.body;
+    const match = matchOf(b);
+    const kind = KINDS[b.kind] ? b.kind : "new";
+    const wants = [b.users ? `${b.users} users` : null, b.branches ? `${b.branches} branch${b.branches > 1 ? "es" : ""}` : null, modsText(allMods(b.modules) ? ["all"] : b.modules)].filter(Boolean);
+    let primary = "Activate", act = () => openDrawer("new", null, r);
+    if (kind === "move") { primary = "Move licence"; act = match ? () => openDrawer("move", match, r) : () => toast(`No customer has Client ID ${b.clientId}. Check it with the customer, or Reject.`); }
+    else if (match) { primary = kind === "renew" ? "Renew" : kind === "upgrade" ? "Upgrade" : "Change"; act = () => openDrawer(kind === "renew" ? "renew" : "change", match, r); }
+    const matchLine = kind === "move"
+      ? (match ? el("div", { class: "req-match" }, "Customer ", el("b", { text: `${match.a.licensee} (${match.code})` }), ". The old PC stops when you move the licence.") : el("div", { class: "req-match", text: `No customer with Client ID ${b.clientId || "—"}.` }))
+      : match ? el("div", { class: "req-match" }, "Existing customer ", el("b", { text: `${match.a.licensee} (${match.code})` }), `, licensed until ${fmt(match.a.expiresAt)}.`) : null;
+    return el("article", { class: "req" },
+      el("div", {},
+        el("div", { class: "req-head" }, el("span", { class: `kind k-${kind}`, text: KINDS[kind] }), el("b", { text: b.company || "—" }), kind === "move" && b.clientId ? el("span", { class: "chip code", text: b.clientId }) : null),
+        el("div", { class: "req-meta" },
+          b.contact ? el("span", { text: b.contact }) : null,
+          b.mobile ? el("a", { href: `tel:${b.mobile.replace(/[^+0-9]/g, "")}`, text: b.mobile }) : null,
+          b.email ? el("a", { href: `mailto:${b.email}`, text: b.email }) : null),
+        el("div", { class: "req-wants" }, ...wants.map((w) => el("span", { class: "chip", text: w }))),
+        b.note ? el("div", { class: "req-note", text: b.note }) : null,
+        matchLine),
+      el("div", { class: "req-side" },
+        el("span", { class: "when", text: fmtTime(b.sentAt || r.created) }),
+        el("div", { class: "btns" },
+          el("button", { type: "button", class: "danger", onclick: () => rejectRequest(r) }, "Reject"),
+          el("button", { type: "button", class: "primary", onclick: act }, primary))));
+  }
+  async function closeRequest(r, reason, comment) {
+    if (comment) await gh(`/repos/${INBOX_REPO}/issues/${r.number}/comments`, { method: "POST", body: JSON.stringify({ body: comment }) });
+    await gh(`/repos/${INBOX_REPO}/issues/${r.number}`, { method: "PATCH", body: JSON.stringify({ state: "closed", state_reason: reason }) });
+    requests = requests.filter((x) => x.number !== r.number);
+    renderRequests();
+  }
+  async function rejectRequest(r, silent = false) {
+    let why = "";
+    if (!silent) {
+      why = prompt("Reject this request? Optional reason shown to the customer:", "");
+      if (why === null) return;
+    }
+    try {
+      await closeRequest(r, "not_planned", silent ? null : `Rejected: ${why.trim().slice(0, 300)}`);
+      toast(silent ? "Removed" : "Rejected. The customer sees it in TypX Pro.");
+    } catch (err) { toast(err.message); }
+  }
+  $("btnReqRefresh").addEventListener("click", async () => { await loadCustomers(); render(); await loadRequests(); renderRequests(); toast("Requests refreshed"); });
+
+  /* ---------- request inbox setup ---------- */
+  function openInbox() {
+    $("menu").hidden = true;
+    $("inboxErr").textContent = "";
+    $("inboxToken").value = "";
+    $("inboxExp").value = addMonths(today(), 12);
+    $("inboxState").replaceChildren(inboxOpen() ? `Open. The current inbox key expires on ${fmt(inboxCfg.exp)}. Paste a new key to replace it.` : "Not open yet. Customers cannot send requests until you set it up.");
+    $("scrim").hidden = false;
+    $("inbox").hidden = false;
+    $("inboxToken").focus();
+  }
+  $("btnInbox").addEventListener("click", openInbox);
+  $("formInbox").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("inboxErr").textContent = "";
+    const tok = $("inboxToken").value.trim(), exp = $("inboxExp").value;
+    if (tok === token()) return ($("inboxErr").textContent = "Use a separate key for the inbox, not the portal's own key.");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(exp) || exp <= today()) return ($("inboxErr").textContent = "Choose the key's expiry date.");
+    $("inboxBtn").disabled = true;
+    try {
+      if (!(await gh(`/repos/${INBOX_REPO}`, {}, tok))) throw new Error("This key cannot see typx-requests. Choose that repository for it.");
+      if (!(await gh(`/repos/${INBOX_REPO}/issues?per_page=1`))) throw new Error("The portal's own key cannot read typx-requests. On GitHub, edit the portal key: add typx-requests with Issues: Read and write.");
+      const next = secrets.inboxPriv ? { ...secrets } : { ...secrets, ...(await newInboxKeys()) };
+      await saveSecrets(next, pw);
+      secrets = next;
+      const cfg = { v: 1, repo: INBOX_REPO, pub: next.inboxPub, tok: await mask(tok), exp };
+      const cur = await readFile("site/inbox.json").catch(() => null);
+      await writeFile("site/inbox.json", JSON.stringify(cfg, null, 2) + "\n", "Request inbox settings", cur && cur.sha);
+      $("inboxToken").value = "";
+      await loadInboxCfg();
+      closeDrawers();
+      renderRequests();
+      toast("The inbox is open. Customers can send requests in about a minute.");
+    } catch (err) {
+      $("inboxErr").textContent = err.message;
+    } finally {
+      $("inboxBtn").disabled = false;
+    }
+  });
+
   /* ---------- history ---------- */
   $("btnHistory").addEventListener("click", async () => {
     $("scrim").hidden = false;
@@ -389,7 +674,7 @@
       const commits = (await gh(`/repos/${REPO}/commits?path=approvals&per_page=50`)) || [];
       $("histList").replaceChildren(...commits.map((c) => el("li", {},
         el("div", { class: "m", text: c.commit.message.split("\n")[0].replace(/^Issue licence keys$/, "GitHub signed the licence keys") }),
-        el("div", { class: "t", text: new Date(c.commit.author.date).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) }))));
+        el("div", { class: "t", text: fmtTime(c.commit.author.date) }))));
     } catch (err) {
       $("histList").replaceChildren(el("li", { class: "m", text: err.message }));
     }
@@ -400,10 +685,10 @@
   document.addEventListener("click", (e) => { if (!e.target.closest(".bar-actions")) $("menu").hidden = true; });
   $("btnLock").addEventListener("click", () => lock());
   $("btnForget").addEventListener("click", async () => {
-    if (!confirm("Remove the stored access key from the portal? Nobody can sign in until it is set up again. Also delete the key on GitHub (Settings → Developer settings → Personal access tokens).")) return;
+    if (!confirm("Remove the stored access keys from the portal? Nobody can sign in until it is set up again. Also delete the key on GitHub (Settings → Developer settings → Personal access tokens).")) return;
     try {
       const cur = await gh(`/repos/${PORTAL_REPO}/contents/vault.json`);
-      if (cur) await gh(`/repos/${PORTAL_REPO}/contents/vault.json`, { method: "DELETE", body: JSON.stringify({ message: "Remove portal access key", sha: cur.sha }) });
+      if (cur) await gh(`/repos/${PORTAL_REPO}/contents/vault.json`, { method: "DELETE", body: JSON.stringify({ message: "Remove portal access", sha: cur.sha }) });
       vault = null;
       toast("Portal access removed");
       lock();
@@ -411,12 +696,13 @@
   });
   $("btnChangePw").addEventListener("click", async () => {
     $("menu").hidden = true;
-    const pw = prompt("New portal password (at least 12 characters):");
-    if (!pw) return;
-    if (pw.length < 12) return toast("The password needs at least 12 characters.");
-    if (prompt("Repeat the new password:") !== pw) return toast("The passwords are not the same.");
+    const p = prompt("New portal password (at least 12 characters):");
+    if (!p) return;
+    if (p.length < 12) return toast("The password needs at least 12 characters.");
+    if (prompt("Repeat the new password:") !== p) return toast("The passwords are not the same.");
     try {
-      await lockToken(token, pw);
+      await saveSecrets(secrets, p);
+      pw = p;
       toast("Portal password changed. It works in every browser in about a minute.");
     } catch (err) { toast(err.message); }
   });
