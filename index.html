@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://api.github.com; img-src 'self' data:; style-src 'self'; script-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#0F1B2D">
+<title>TypX Pro Licence Portal</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><span class="logo">TypX<b>pro</b></span><span class="sub">Licence Portal</span></div>
+  <div class="bar-actions" id="barActions" hidden>
+    <button class="ghost" id="btnHistory" type="button">History</button>
+    <button class="ghost" id="btnMenu" type="button" aria-haspopup="true" aria-expanded="false">Account</button>
+    <div class="menu" id="menu" hidden>
+      <button type="button" id="btnChangePw">Change portal password</button>
+      <button type="button" id="btnLock">Lock now</button>
+      <button type="button" id="btnForget" class="danger-text">Forget this device</button>
+    </div>
+  </div>
+</header>
+
+<main id="app">
+  <!-- Setup (first time on this device) -->
+  <section class="panel-center" id="viewSetup" hidden>
+    <h1>Set up this device</h1>
+    <p class="lead">The portal works with your private GitHub repository <strong>typx-activation</strong>. Give it a GitHub access key once, then choose a portal password. The key stays locked in this browser with your password.</p>
+    <ol class="steps">
+      <li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">GitHub → new fine-grained access key</a> (signed in as typxprouae).</li>
+      <li>Name: <em>TypX Licence Portal</em>. Expiration: 1 year.</li>
+      <li>Repository access: <em>Only select repositories</em> → <em>typx-activation</em>.</li>
+      <li>Permissions → Repository permissions → <em>Contents</em>: <em>Read and write</em>.</li>
+      <li>Click <em>Generate token</em>, copy it and paste it below.</li>
+    </ol>
+    <form id="formSetup" autocomplete="off">
+      <label>GitHub access key<input id="setupToken" type="password" required spellcheck="false" placeholder="github_pat_…"></label>
+      <label>Portal password<input id="setupPw" type="password" required minlength="8" autocomplete="new-password"></label>
+      <label>Repeat password<input id="setupPw2" type="password" required minlength="8" autocomplete="new-password"></label>
+      <p class="hint">At least 8 characters. Anyone with this device and the password can issue licences.</p>
+      <p class="error" id="setupErr" role="alert"></p>
+      <button class="primary" type="submit" id="setupBtn">Save and sign in</button>
+    </form>
+  </section>
+
+  <!-- Sign in -->
+  <section class="panel-center narrow" id="viewLogin" hidden>
+    <h1>Sign in</h1>
+    <form id="formLogin" autocomplete="off">
+      <label>User<input value="typxprouae" readonly tabindex="-1"></label>
+      <label>Portal password<input id="loginPw" type="password" required autocomplete="current-password"></label>
+      <p class="error" id="loginErr" role="alert"></p>
+      <button class="primary" type="submit" id="loginBtn">Sign in</button>
+    </form>
+  </section>
+
+  <!-- Customers -->
+  <section id="viewMain" hidden>
+    <div class="toolbar">
+      <div class="tabs" role="tablist" id="tabs"></div>
+      <input id="search" type="search" placeholder="Search name or company code" aria-label="Search customers">
+      <button class="primary" id="btnNew" type="button">New activation</button>
+    </div>
+    <p class="error" id="mainErr" role="alert"></p>
+    <div class="table-wrap">
+      <table class="customers">
+        <thead><tr><th>Customer</th><th>Status</th><th class="life-col">Licence</th><th class="num">Users</th><th class="num">Branches</th><th>Modules</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p class="empty" id="empty" hidden></p>
+    </div>
+  </section>
+</main>
+
+<!-- Activate / change drawer -->
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" aria-labelledby="drawerTitle" role="dialog" hidden>
+  <div class="drawer-head"><h2 id="drawerTitle">New activation</h2><button class="ghost icon" id="drawerClose" type="button" aria-label="Close">✕</button></div>
+  <form id="formLic" class="drawer-body" autocomplete="off">
+    <label id="reqWrap">Activation request code<textarea id="fReq" rows="3" spellcheck="false" placeholder="The customer copies it from Settings → Licence"></textarea><span class="hint" id="reqInfo"></span></label>
+    <div class="readonly-block" id="reqFixed" hidden></div>
+    <label>Company name<input id="fName" required maxlength="80"></label>
+    <div class="grid2">
+      <label>Edition<select id="fEdition"><option value="standard">Standard</option><option value="premium">Premium</option></select></label>
+      <label>Grace days after expiry<input id="fGrace" type="number" min="0" max="60" value="7"></label>
+    </div>
+    <label>Valid until<input id="fExp" type="date" required></label>
+    <div class="quick" id="quick">
+      <button type="button" data-add="1">+1 month</button><button type="button" data-add="3">+3 months</button><button type="button" data-add="6">+6 months</button><button type="button" data-add="12">+1 year</button>
+    </div>
+    <div class="grid2">
+      <label>Users<input id="fUsers" type="number" min="0" max="999" value="5"><span class="hint">0 = unlimited</span></label>
+      <label>Branches<input id="fBranches" type="number" min="0" max="99" value="1"><span class="hint">0 = unlimited</span></label>
+    </div>
+    <fieldset><legend>Modules</legend>
+      <label class="check"><input type="checkbox" id="mAll" checked> All modules</label>
+      <div id="mList" class="mods"></div>
+    </fieldset>
+    <div class="grid2">
+      <label>Contact phone<input id="fPhone" maxlength="30" inputmode="tel"></label>
+      <label>Note<input id="fNote" maxlength="120"></label>
+    </div>
+    <p class="error" id="formErr" role="alert"></p>
+    <div class="issue" id="issueBox" hidden></div>
+  </form>
+  <div class="drawer-foot"><button class="ghost" type="button" id="drawerCancel">Cancel</button><button class="primary" type="submit" form="formLic" id="saveBtn">Activate</button></div>
+</aside>
+
+<!-- History drawer -->
+<aside class="drawer" id="history" aria-labelledby="histTitle" role="dialog" hidden>
+  <div class="drawer-head"><h2 id="histTitle">History</h2><button class="ghost icon" id="histClose" type="button" aria-label="Close">✕</button></div>
+  <ol class="history drawer-body" id="histList"></ol>
+</aside>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>
