@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://api.github.com; img-src 'self' data:; style-src 'self'; script-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' data:; style-src 'self'; script-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#0F1B2D">
@@ -21,7 +21,7 @@
     <div class="menu" id="menu" hidden>
       <button type="button" id="btnChangePw">Change portal password</button>
       <button type="button" id="btnLock">Lock now</button>
-      <button type="button" id="btnForget" class="danger-text">Forget this device</button>
+      <button type="button" id="btnForget" class="danger-text">Remove portal access</button>
     </div>
   </div>
 </header>
@@ -29,20 +29,20 @@
 <main id="app">
   <!-- Setup (first time on this device) -->
   <section class="panel-center" id="viewSetup" hidden>
-    <h1>Set up this device</h1>
-    <p class="lead">The portal works with your private GitHub repository <strong>typx-activation</strong>. Give it a GitHub access key once, then choose a portal password. The key stays locked in this browser with your password.</p>
+    <h1>Set up the portal</h1>
+    <p class="lead">Done once. The portal saves changes to your private GitHub repository <strong>typx-activation</strong> with a GitHub access key. The key is stored in the portal, locked with your portal password, so afterwards any browser only needs the password.</p>
     <ol class="steps">
       <li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">GitHub → new fine-grained access key</a> (signed in as typxprouae).</li>
       <li>Name: <em>TypX Licence Portal</em>. Expiration: 1 year.</li>
-      <li>Repository access: <em>Only select repositories</em> → <em>typx-activation</em>.</li>
+      <li>Repository access: <em>Only select repositories</em> → <em>typx-activation</em> and <em>typx-portal</em>.</li>
       <li>Permissions → Repository permissions → <em>Contents</em>: <em>Read and write</em>.</li>
       <li>Click <em>Generate token</em>, copy it and paste it below.</li>
     </ol>
     <form id="formSetup" autocomplete="off">
       <label>GitHub access key<input id="setupToken" type="password" required spellcheck="false" placeholder="github_pat_…"></label>
-      <label>Portal password<input id="setupPw" type="password" required minlength="8" autocomplete="new-password"></label>
-      <label>Repeat password<input id="setupPw2" type="password" required minlength="8" autocomplete="new-password"></label>
-      <p class="hint">At least 8 characters. Anyone with this device and the password can issue licences.</p>
+      <label>Portal password<input id="setupPw" type="password" required minlength="12" autocomplete="new-password"></label>
+      <label>Repeat password<input id="setupPw2" type="password" required minlength="12" autocomplete="new-password"></label>
+      <p class="hint">At least 12 characters; a long phrase is best. This password is the only lock on the portal: anyone with the link and the password can issue licences.</p>
       <p class="error" id="setupErr" role="alert"></p>
       <button class="primary" type="submit" id="setupBtn">Save and sign in</button>
     </form>

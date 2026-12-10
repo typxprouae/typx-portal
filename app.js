@@ -1,11 +1,13 @@
 /* TypX Pro Licence Portal. A static page: it talks only to the GitHub API, with an access key that is kept
- * encrypted in this browser (AES-GCM, key derived from the portal password with PBKDF2). Customer approvals
+ * encrypted in vault.json next to this page (AES-GCM, key derived from the portal password with PBKDF2), so any
+ * browser only needs the password. Customer approvals
  * live in the private repository; GitHub Actions there signs each change and publishes the key. */
 "use strict";
 (() => {
   const REPO = "typxprouae/typx-activation";
   const API = "https://api.github.com";
-  const STORE = "typx-portal-v1";
+  const PORTAL_REPO = "typxprouae/typx-portal";
+  const ITER = 600000;
   const IDLE_MS = 20 * 60 * 1000;
   const MODULES = [["queue", "Queue and tokens"], ["wallets", "Customer wallets"], ["commission", "Commission"], ["attendance", "Attendance"], ["leave", "Leave"]];
   const $ = (id) => document.getElementById(id);
@@ -17,6 +19,7 @@
   let filter = "all";
   let editing = null;
   let idleTimer = 0;
+  let vault = null; // { salt, iv, ct, iter } from vault.json
 
   /* ---------- small helpers ---------- */
   const el = (tag, props = {}, ...kids) => {
@@ -51,23 +54,33 @@
   }
 
   /* ---------- the access key, locked with the portal password ---------- */
-  async function deriveKey(pw, salt) {
+  async function deriveKey(pw, salt, iter = ITER) {
     const base = await crypto.subtle.importKey("raw", enc.encode(pw), "PBKDF2", false, ["deriveKey"]);
-    return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: 310000, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: iter, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
   }
+  /** Locks the access key with the password and saves it as vault.json in the portal repository. */
   async function lockToken(tok, pw) {
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await deriveKey(pw, salt), enc.encode(tok));
-    localStorage.setItem(STORE, JSON.stringify({ salt: b64(salt), iv: b64(iv), ct: b64(ct) }));
+    const blob = { v: 1, iter: ITER, salt: b64(salt), iv: b64(iv), ct: b64(ct) };
+    const cur = await gh(`/repos/${PORTAL_REPO}/contents/vault.json`, {}, tok);
+    const r = await gh(`/repos/${PORTAL_REPO}/contents/vault.json`, { method: "PUT", body: JSON.stringify({ message: "Portal access key (encrypted)", content: utf8ToB64(JSON.stringify(blob) + "\n"), ...(cur ? { sha: cur.sha } : {}) }) }, tok);
+    if (!r) throw new Error("The access key cannot write to typx-portal. Add typx-portal to its repositories (Contents: Read and write).");
+    vault = blob;
   }
   async function unlockToken(pw) {
-    const s = JSON.parse(localStorage.getItem(STORE) || "null");
-    if (!s) return null;
+    if (!vault) return null;
     try {
-      const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(s.iv) }, await deriveKey(pw, unb64(s.salt)), unb64(s.ct));
+      const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(vault.iv) }, await deriveKey(pw, unb64(vault.salt), vault.iter || ITER), unb64(vault.ct));
       return dec.decode(pt);
     } catch { return null; }
+  }
+  async function loadVault() {
+    try {
+      const r = await fetch(`vault.json?t=${Date.now()}`, { cache: "no-store" });
+      vault = r.ok ? await r.json() : null;
+    } catch { vault = null; }
   }
 
   /* ---------- GitHub ---------- */
@@ -103,8 +116,9 @@
     for (const v of ["viewSetup", "viewLogin", "viewMain"]) $(v).hidden = v !== view;
     $("barActions").hidden = view !== "viewMain";
   }
-  function start() {
-    if (!localStorage.getItem(STORE)) { show("viewSetup"); $("setupToken").focus(); return; }
+  async function start() {
+    await loadVault();
+    if (!vault) { show("viewSetup"); $("setupToken").focus(); return; }
     show("viewLogin");
     $("loginPw").value = "";
     $("loginPw").focus();
@@ -127,12 +141,13 @@
     e.preventDefault();
     const tok = $("setupToken").value.trim(), pw = $("setupPw").value, pw2 = $("setupPw2").value;
     $("setupErr").textContent = "";
-    if (pw.length < 8) return ($("setupErr").textContent = "Choose a password of at least 8 characters.");
+    if (pw.length < 12) return ($("setupErr").textContent = "Choose a password of at least 12 characters.");
     if (pw !== pw2) return ($("setupErr").textContent = "The two passwords are not the same.");
     $("setupBtn").disabled = true;
     try {
       const repo = await gh(`/repos/${REPO}`, {}, tok);
       if (!repo) throw new Error("This access key cannot see typx-activation. Check that you chose that repository.");
+      if (!(await gh(`/repos/${PORTAL_REPO}`, {}, tok))) throw new Error("This access key cannot see typx-portal. Add it under Repository access.");
       await lockToken(tok, pw);
       $("setupToken").value = $("setupPw").value = $("setupPw2").value = "";
       token = tok;
@@ -384,19 +399,26 @@
   $("btnMenu").addEventListener("click", () => { const m = $("menu"); m.hidden = !m.hidden; $("btnMenu").setAttribute("aria-expanded", String(!m.hidden)); });
   document.addEventListener("click", (e) => { if (!e.target.closest(".bar-actions")) $("menu").hidden = true; });
   $("btnLock").addEventListener("click", () => lock());
-  $("btnForget").addEventListener("click", () => {
-    if (!confirm("Remove the access key from this browser? You will need to set up this device again.")) return;
-    localStorage.removeItem(STORE);
-    lock();
+  $("btnForget").addEventListener("click", async () => {
+    if (!confirm("Remove the stored access key from the portal? Nobody can sign in until it is set up again. Also delete the key on GitHub (Settings → Developer settings → Personal access tokens).")) return;
+    try {
+      const cur = await gh(`/repos/${PORTAL_REPO}/contents/vault.json`);
+      if (cur) await gh(`/repos/${PORTAL_REPO}/contents/vault.json`, { method: "DELETE", body: JSON.stringify({ message: "Remove portal access key", sha: cur.sha }) });
+      vault = null;
+      toast("Portal access removed");
+      lock();
+    } catch (err) { toast(err.message); }
   });
   $("btnChangePw").addEventListener("click", async () => {
     $("menu").hidden = true;
-    const pw = prompt("New portal password (at least 8 characters):");
+    const pw = prompt("New portal password (at least 12 characters):");
     if (!pw) return;
-    if (pw.length < 8) return toast("The password needs at least 8 characters.");
+    if (pw.length < 12) return toast("The password needs at least 12 characters.");
     if (prompt("Repeat the new password:") !== pw) return toast("The passwords are not the same.");
-    await lockToken(token, pw);
-    toast("Portal password changed on this device");
+    try {
+      await lockToken(token, pw);
+      toast("Portal password changed. It works in every browser in about a minute.");
+    } catch (err) { toast(err.message); }
   });
 
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
