@@ -47,7 +47,7 @@
       else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
       else n.setAttribute(k, v);
     }
-    for (const k of kids) if (k != null && k !== false) n.append(k);
+    for (const k of kids.flat()) if (k != null && k !== false) n.append(k);
     return n;
   };
   const b64 = (buf) => { let s = ""; for (const x of new Uint8Array(buf)) s += String.fromCharCode(x); return btoa(s); };
@@ -159,12 +159,24 @@
     const left = days(today(), a.amcEnd);
     return { key: left < 0 ? "expired" : left <= AMC_DUE ? "due" : "active", left };
   }
-  /** Live Client IDs: TPX-10001, TPX-10002 and on (older ones were TRXN-; numbers continue after them). Trial IDs are TRL-. */
-  const isTrialId = (code) => /^(demo|trl)-/i.test(String(code || ""));
-  function nextClientId() {
-    let max = 10000;
-    for (const c of customers) { const m = /^(?:TPX|TRXN)-(\d+)$/i.exec(c.code); if (m) max = Math.max(max, Number(m[1])); }
-    return `TPX-${max + 1}`;
+  /**
+   * Client IDs. A demo (trial) company is "Demo:100042" (100000 + its registration number here, so unique); when it
+   * goes live it becomes "TXP:100042", the same number. Offline demos carry "Demo:5xxxxx" until they register.
+   * Older IDs stay as they are: TRL-…, Demo-… (trial) and TPX-…, TRXN-… (live).
+   */
+  const isTrialId = (code) => /^(demo|trl)[-:]/i.test(String(code || ""));
+  const demoNum = (id) => { const m = /^demo:(\d+)$/i.exec(String(id || "")); return m ? Number(m[1]) : null; };
+  const demoIdOf = (t) => (t.body && /^demo:\d+$/i.test(t.body.trialId || "") ? t.body.trialId : `Demo:${100000 + t.number}`);
+  function nextClientId(demo) {
+    const taken = new Set(customers.map((c) => c.code.toUpperCase()));
+    const n = demoNum(demo);
+    if (n && !taken.has(`TXP:${n}`)) return `TXP:${n}`;
+    // A new number: after every TXP and registered Demo number (the offline 5xxxxx range is left aside).
+    let max = 100000;
+    for (const c of customers) { const m = /^TXP:(\d+)$/i.exec(c.code); if (m && Number(m[1]) < 500000) max = Math.max(max, Number(m[1])); }
+    for (const t of trials) { const k = demoNum(demoIdOf(t)); if (k && k < 500000) max = Math.max(max, k); }
+    while (taken.has(`TXP:${max + 1}`)) max++;
+    return `TXP:${max + 1}`;
   }
 
   /* ---------- views ---------- */
@@ -251,7 +263,7 @@
     bumpIdle();
     await load();
     clearInterval(pollTimer);
-    pollTimer = setInterval(() => secrets && !document.hidden && loadRequests().then(renderRequests), 20000);
+    pollTimer = setInterval(() => secrets && !document.hidden && loadRequests().then(renderRequests), 15000);
   }
   async function load() {
     await Promise.all([loadCustomers(), loadInboxCfg()]);
@@ -376,7 +388,7 @@
         item("Branches", a.maxBranches ? String(a.maxBranches) : "Unlimited"),
         item("Modules", modsText(a.modules)),
         a.lifetime ? null : item("Grace days", String(a.graceDays ?? 7)),
-        a.trialId ? item("Trial ID", a.trialId) : null,
+        a.trialId ? item("Demo ID", a.trialId) : null,
         item("Contact", a.contact),
         item("Mobile", link(`tel:${(a.phone || "").replace(/[^+0-9]/g, "")}`, a.phone)),
         item("Email", link(`mailto:${a.email || ""}`, a.email)),
@@ -473,7 +485,7 @@
       : mode === "amc" ? ". Their TypX Pro shows the new AMC dates within about 5 minutes (at once when they open the Licence page)."
       : ". A new key is issued for the same PC; the customer does not need to send anything.");
     $("fromRequest").hidden = !req;
-    if (req) $("fromRequest").replaceChildren(req.body.kind === "trial" ? `From the trial ${req.body.trialId || ""}, installed ${fmt(req.body.trialStart)}. It moves to Customers when you save.` : `From ${req.body.contact || req.body.company || "the customer"}'s request, ${fmtTime(req.created)}. It is marked approved when you save.`);
+    if (req) $("fromRequest").replaceChildren(req.body.kind === "trial" ? `From the demo ${demoIdOf(req)}, installed ${fmt(req.body.trialStart)}. It moves to Customers as ${nextClientId(demoIdOf(req))} when you save.` : `From ${req.body.contact || req.body.company || "the customer"}'s request, ${fmtTime(req.created)}. It is marked approved when you save.`);
     // Most customers buy a lifetime licence with a yearly AMC: that is where a new one starts.
     const a = c ? c.a : { edition: "standard", graceDays: 7, maxUsers: 5, maxBranches: 1, modules: ["all"], lifetime: true, amcStart: today(), amcEnd: dayBefore(addMonths(today(), 12)) };
     const r = req ? req.body : null;
@@ -556,12 +568,15 @@
       if (!req) return ($("formErr").textContent = "Paste the customer's activation request code.");
       const same = customers.find((x) => x.installId === req.i);
       if (same) return ($("formErr").textContent = `This PC is already a customer (${same.a.licensee}, ${same.code}). Use Renew or Change.`);
-      // The Client ID: a trial company gets the next free number; a company that already has its own keeps it.
-      code = isTrialId(req.c) || /^\d+$/.test(req.c) || customers.some((x) => x.code === req.c) ? nextClientId() : req.c;
+      // The Client ID: a demo company goes live with the same number ("Demo:100042" → "TXP:100042"); a company that
+      // already has its own ID keeps it.
+      const trial = fromReq && fromReq.body && fromReq.body.kind === "trial" ? fromReq : trials.find((x) => x.installId === req.i);
+      const demo = /^demo:\d+$/i.test(req.c) ? req.c : trial ? demoIdOf(trial) : null;
+      code = isTrialId(req.c) || /^\d+$/.test(req.c) || customers.some((x) => x.code === req.c) ? nextClientId(demo) : req.c;
       installId = req.i;
-      path = `approvals/${slug(name)}-${code.toLowerCase()}.json`;
+      path = `approvals/${slug(name)}-${code.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.json`;
       if (customers.some((x) => x.path === path)) path = path.replace(/\.json$/, `-${Date.now().toString(36)}.json`);
-      approval = { request: $("fReq").value.trim(), companyCode: code, ...(isTrialId(req.c) ? { trialId: req.c } : {}), ...fields, revision: 1, createdAt: today() };
+      approval = { request: $("fReq").value.trim(), companyCode: code, ...(isTrialId(req.c) || demo ? { trialId: demo || req.c } : {}), ...fields, revision: 1, createdAt: today() };
       message = `Activate ${name} (${code}) ${lifetime ? "for life" : `until ${exp}`}${amcEnd ? `, AMC until ${amcEnd}` : ""}`;
     } else {
       const fresh = await readFile(c.path).catch(() => null);
@@ -597,7 +612,7 @@
     try {
       await writeFile(path, JSON.stringify(approval, null, 2) + "\n", message, sha);
       if (fromReq) await closeRequest(fromReq, "completed", `Approved (${code}).`).catch(() => {});
-      // The trial this PC ran (if any) leaves the Trials list: it is a customer now.
+      // The demo this PC ran (if any) shows as Expired in the Demo list: it is a customer now.
       if (mode === "new") for (const t of trials.filter((x) => x.installId === installId)) await closeRequest(t, "completed", `Activated as ${code}.`).catch(() => {});
       // Any other open request from the same PC (it asked from the trial and from Activate now) is answered too.
       if (mode === "new") for (const o of requests.filter((x) => x !== fromReq && x.body && (parseRequest(x.body.request || "") || {}).i === installId)) await closeRequest(o, "completed", `Approved (${code}).`).catch(() => {});
@@ -657,14 +672,16 @@
     if (!inboxOpen()) { requests = []; return; }
     try {
       let list = [];
-      for (let page = 1; page <= 5; page++) {
-        const part = await gh(`/repos/${INBOX_REPO}/issues?state=open&per_page=100&page=${page}`);
+      for (let page = 1; page <= 10; page++) {
+        const part = await gh(`/repos/${INBOX_REPO}/issues?state=all&per_page=100&page=${page}`);
         if (!part) throw new Error("The portal's access key cannot read typx-requests. On GitHub, edit the key: add typx-requests and Issues: Read and write.");
         list = list.concat(part);
         if (part.length < 100) break;
       }
       // Opened issues are kept by number and update time, so the 20-second check stays light.
-      const all = await Promise.all(list.filter((i) => !i.pull_request).map(async (i) => {
+      // Open issues, plus finished demo registrations (they stay in the Demo list as Expired). Removed ones are left out.
+      const keep = (i) => !i.pull_request && (i.state === "open" || (/^Trial installed/.test(i.title || "") && i.state_reason !== "not_planned"));
+      const all = await Promise.all(list.filter(keep).map(async (i) => {
         const hit = opened.get(i.number);
         if (hit && hit.updated === i.updated_at) return hit.r;
         const m = /```typx-request\n([\s\S]*?)\n```/.exec(i.body || "");
@@ -676,16 +693,16 @@
           problem = last ? last.replace(/^Activation problem: /, "").slice(0, 300) : null;
         }
         let r;
-        try { r = { number: i.number, created: i.created_at, problem, body: await openSealed(JSON.parse(m[1])) }; }
-        catch { r = { number: i.number, created: i.created_at, problem, body: null }; }
+        try { r = { number: i.number, open: i.state === "open", created: i.created_at, problem, body: await openSealed(JSON.parse(m[1])) }; }
+        catch { r = { number: i.number, open: i.state === "open", created: i.created_at, problem, body: null }; }
         if (r.body && r.body.kind === "trial") { const q = parseRequest(r.body.request || ""); r.installId = q ? q.i : ""; }
         opened.set(i.number, { updated: i.updated_at, r });
         return r;
       }));
-      requests = all.filter((r) => !(r.body && r.body.kind === "trial"));
+      requests = all.filter((r) => r.open && !(r.body && r.body.kind === "trial"));
       trials = all.filter((r) => r.body && r.body.kind === "trial");
-      // A trial whose PC is already a customer was activated: it leaves the Trials list by itself.
-      for (const t of trials.filter((x) => x.installId && customers.some((c) => c.installId === x.installId))) closeRequest(t, "completed", "Activated.").catch(() => {});
+      // A demo whose PC is already a customer was activated: its registration is closed (it stays listed as Expired).
+      for (const t of trials.filter((x) => x.open && x.installId && customers.some((c) => c.installId === x.installId))) { t.open = false; closeRequest(t, "completed", "Activated.").catch(() => {}); }
     } catch (err) { $("reqErr").textContent = err.message; requests = []; }
   }
   const opened = new Map();
@@ -711,19 +728,23 @@
     if (view === "customers") render();
   }
 
-  /* ---------- trials (TypX Pro registers each trial installation by itself) ---------- */
+  /* ---------- demo companies (TypX Pro registers each demo installation by itself) ---------- */
+  /** On trial, or Expired: the trial ended, or the PC went live (then its Live Client ID is shown). */
   function trialState(t) {
-    if (t.installId && customers.some((c) => c.installId === t.installId)) return { key: "converted", label: "Activated", left: null };
+    // Live already: the same PC is a customer now, or its Demo number went live as TXP:<same number>.
+    const n = demoNum(demoIdOf(t));
+    const live = customers.find((c) => (t.installId && c.installId === t.installId) || (n && c.code.toUpperCase() === `TXP:${n}`)) || null;
+    if (live) return { key: "expired", label: "Expired", left: null, live };
     const left = t.body.trialEnd ? days(today(), t.body.trialEnd) : null;
-    return left != null && left < 0 ? { key: "ended", label: "Trial ended", left } : { key: "trial", label: "On trial", left };
+    return left != null && left < 0 ? { key: "expired", label: "Expired", left } : { key: "trial", label: "On trial", left };
   }
-  const TRIAL_TABS = [["active", "On trial"], ["ending", "Ending in 7 days"], ["ended", "Trial ended"], ["all", "All"]];
+  const TRIAL_TABS = [["active", "On trial"], ["ending", "Ending in 7 days"], ["expired", "Expired"], ["all", "All"]];
   function renderTrials() {
     const is = {
       all: () => true,
       active: (t) => trialState(t).key === "trial",
       ending: (t) => { const s = trialState(t); return s.key === "trial" && s.left != null && s.left <= 7; },
-      ended: (t) => trialState(t).key === "ended",
+      expired: (t) => trialState(t).key === "expired",
     };
     const counts = Object.fromEntries(TRIAL_TABS.map(([k]) => [k, trials.filter(is[k]).length]));
     $("trialCount").hidden = !counts.active;
@@ -731,23 +752,24 @@
     $("trialTabs").replaceChildren(...TRIAL_TABS.map(([k, label]) =>
       el("button", { type: "button", role: "tab", "aria-selected": String(trialFilter === k), onclick: () => { trialFilter = k; renderTrials(); } }, label, el("span", { class: "n", text: String(counts[k]) }))));
     const q = $("trialSearch").value.trim().toLowerCase();
+    const order = (t) => (trialState(t).key === "trial" ? "0" : "1") + (t.body.trialEnd || "");
     const shown = trials
       .filter(is[trialFilter])
-      .filter((t) => !q || [t.body.company, t.body.trialId, t.body.email, t.body.mobile].some((x) => (x || "").toLowerCase().includes(q)))
-      .sort((x, y) => (x.body.trialEnd || "").localeCompare(y.body.trialEnd || ""));
+      .filter((t) => !q || [t.body.company, demoIdOf(t), t.body.email, t.body.mobile].some((x) => (x || "").toLowerCase().includes(q)))
+      .sort((x, y) => order(x).localeCompare(order(y)));
     $("trialRows").replaceChildren(...shown.map(trialRow));
     $("trialEmpty").hidden = shown.length > 0;
-    $("trialEmpty").textContent = trials.length ? "No trials match." : inboxOpen() ? "No trials yet. Each new TypX Pro installation appears here once its first-sign-in setup is done." : "Open the request inbox (Account, then Request inbox) so trials can register here.";
+    $("trialEmpty").textContent = trials.length ? "No demo companies match." : inboxOpen() ? "No demo companies yet. Each new TypX Pro installation appears here by itself." : "Open the request inbox (Account, then Request inbox) so demo installations can register here.";
   }
   function trialRow(t) {
     const b = t.body, s = trialState(t);
     const total = Math.max(1, days(b.trialStart || today(), b.trialEnd || today()));
     const pct = s.left == null ? 0 : Math.max(0, Math.min(100, Math.round((Math.max(0, s.left) / total) * 100)));
-    const leftText = s.key === "converted" ? "activated" : s.left == null ? "" : s.left >= 0 ? `${s.left} days left` : `ended ${-s.left} days ago`;
+    const leftText = s.live ? `Live as ${s.live.code}` : s.left == null ? "" : s.left >= 0 ? `${s.left} days left` : `ended ${-s.left} days ago`;
     const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
-    return el("tr", { onclick: () => openDrawer("new", null, t) },
-      el("td", { class: "who" }, el("b", { text: b.company || "—" }), el("span", { class: `pill s-${s.key}`, text: s.label })),
-      el("td", { class: "tid", text: b.trialId || "—" }),
+    return el("tr", { class: s.key === "expired" ? "muted-row" : "", onclick: () => (s.live ? openDetail(s.live) : openDrawer("new", null, t)) },
+      el("td", { class: "who" }, el("b", { text: b.company || "—" }), el("span", { class: `pill s-${s.key === "trial" ? "trial" : "ended"}`, text: s.label })),
+      el("td", { class: "tid", text: demoIdOf(t) }),
       el("td", { class: "contact" },
         b.email ? el("a", { href: `mailto:${b.email}`, text: b.email, onclick: (e) => e.stopPropagation() }) : null,
         b.mobile ? el("a", { href: `tel:${b.mobile.replace(/[^+0-9]/g, "")}`, text: b.mobile, onclick: (e) => e.stopPropagation() }) : null,
@@ -757,8 +779,10 @@
         el("div", { class: "life-top" }, el("span", { class: "d", text: `Until ${fmt(b.trialEnd)}` }), el("span", { class: "left", text: leftText })),
         el("div", { class: "track" }, bar(`s-${s.key === "trial" ? "trial" : "ended"}`, pct)))),
       el("td", { class: "row-actions" },
-        el("button", { type: "button", onclick: stop(() => rejectRequest(t, true)) }, "Remove"), " ",
-        el("button", { type: "button", class: "go", onclick: stop(() => openDrawer("new", null, t)) }, "Activate")));
+        s.live
+          ? el("button", { type: "button", onclick: stop(() => openDetail(s.live)) }, "Open customer")
+          : [el("button", { type: "button", onclick: stop(() => rejectRequest(t, true)) }, "Remove"), " ",
+             el("button", { type: "button", class: "go", onclick: stop(() => openDrawer("new", null, t)) }, "Activate")]));
   }
   $("trialSearch").addEventListener("input", renderTrials);
 

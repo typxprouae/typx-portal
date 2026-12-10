@@ -17,7 +17,7 @@
   <div class="brand"><span class="logo">TypX<b>pro</b></span><span class="sub">Licence Portal</span></div>
   <nav class="nav" id="nav" hidden>
     <button type="button" data-view="customers" aria-current="page">Customers</button>
-    <button type="button" data-view="trials">Trials <span class="count soft" id="trialCount" hidden></span></button>
+    <button type="button" data-view="trials">Demo <span class="count soft" id="trialCount" hidden></span></button>
     <button type="button" data-view="requests">Requests <span class="count" id="reqCount" hidden></span></button>
   </nav>
   <div class="bar-actions" id="barActions" hidden>
@@ -86,14 +86,14 @@
   <!-- Trial installations (registered by TypX Pro by itself) -->
   <section id="viewTrials" hidden>
     <div class="toolbar">
-      <h1 class="view-title">Trials</h1>
+      <h1 class="view-title">Demo companies</h1>
       <div class="tabs" role="tablist" id="trialTabs"></div>
-      <input id="trialSearch" type="search" placeholder="Search name, Trial ID, email or mobile" aria-label="Search trials">
+      <input id="trialSearch" type="search" placeholder="Search name, Demo ID, email or mobile" aria-label="Search demo companies">
     </div>
     <p class="error" id="trialErr" role="alert"></p>
     <div class="table-wrap">
       <table class="customers trials">
-        <thead><tr><th>Company</th><th>Trial ID</th><th>Contact</th><th>Installed</th><th class="life-col">Trial</th><th></th></tr></thead>
+        <thead><tr><th>Company</th><th>Demo ID</th><th>Contact</th><th>Installed</th><th class="life-col">Trial</th><th></th></tr></thead>
         <tbody id="trialRows"></tbody>
       </table>
       <p class="empty" id="trialEmpty" hidden></p>

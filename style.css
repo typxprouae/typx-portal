@@ -254,3 +254,7 @@ button.danger:hover { border-color: var(--bad); }
 
 @media (max-width: 980px) { .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 560px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Demo list: expired demos (trial ended or now live) are quieter. */
+tr.muted-row td { color: var(--muted, #6b7280); }
+tr.muted-row td b { font-weight: 500; }
