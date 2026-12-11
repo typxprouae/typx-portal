@@ -2,184 +2,262 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' data:; style-src 'self'; script-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#0F1B2D">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="TypX Licence">
 <title>TypX Pro Licence Portal</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="bar">
-  <div class="brand"><span class="logo">TypX<b>pro</b></span><span class="sub">Licence Portal</span></div>
-  <nav class="nav" id="nav" hidden>
-    <button type="button" data-view="customers" aria-current="page">Customers</button>
-    <button type="button" data-view="trials">Demo <span class="count soft" id="trialCount" hidden></span></button>
-    <button type="button" data-view="requests">Requests <span class="count" id="reqCount" hidden></span></button>
-  </nav>
-  <div class="bar-actions" id="barActions" hidden>
-    <button class="ghost" id="btnHistory" type="button">History</button>
-    <button class="ghost" id="btnMenu" type="button" aria-haspopup="true" aria-expanded="false">Account</button>
-    <div class="menu" id="menu" hidden>
-      <button type="button" id="btnInbox">Request inbox</button>
-      <button type="button" id="btnChangePw">Change portal password</button>
-      <button type="button" id="btnLock">Lock now</button>
-      <button type="button" id="btnForget" class="danger-text">Remove portal access</button>
+<svg width="0" height="0" class="defs" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><path d="M16 4.7a3.5 3.5 0 0 1 0 6.6M18 14.8c2 .7 3.2 2.4 3.5 5.2"/></symbol>
+  <symbol id="i-demo" viewBox="0 0 24 24"><path d="M9 3h6M10 3v5.5L4.6 18.2A1.9 1.9 0 0 0 6.3 21h11.4a1.9 1.9 0 0 0 1.7-2.8L14 8.5V3"/><path d="M7.5 14h9"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5L20 16M20 20v-4h-4"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5 8 12l7 7"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5.5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="18.5" r="1.2"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8m-3 3 2 2m-4 0 1.5 1.5"/></symbol>
+</svg>
+
+<div class="shell" id="shell">
+  <aside class="rail" id="rail" hidden>
+    <div class="brand"><span class="logo">TypX<b>pro</b></span><span class="sub">Licence Portal</span></div>
+    <nav class="rail-nav" id="nav" aria-label="Main">
+      <a href="#/home" data-view="home"><svg><use href="#i-home"/></svg><span>Home</span></a>
+      <a href="#/customers" data-view="customers"><svg><use href="#i-users"/></svg><span>Customers</span></a>
+      <a href="#/demos" data-view="demos"><svg><use href="#i-demo"/></svg><span>Demo companies</span><span class="count soft" id="trialCount" hidden></span></a>
+      <a href="#/requests" data-view="requests"><svg><use href="#i-inbox"/></svg><span>Requests</span><span class="count" id="reqCount" hidden></span></a>
+      <a href="#/activity" data-view="activity"><svg><use href="#i-clock"/></svg><span>Activity</span></a>
+    </nav>
+    <div class="rail-foot">
+      <button type="button" class="rail-install" id="btnInstall" hidden><svg><use href="#i-down"/></svg>Install the app</button>
+      <div class="sync" id="sync" aria-live="polite"></div>
     </div>
+  </aside>
+
+  <div class="col">
+    <header class="top" id="top" hidden>
+      <button type="button" class="icon-btn back" id="btnBack" aria-label="Back" hidden><svg><use href="#i-back"/></svg></button>
+      <div class="top-title"><span class="logo small">TypX<b>pro</b></span><h1 id="pageTitle">Home</h1></div>
+      <div class="top-actions">
+        <button type="button" class="icon-btn" id="btnRefresh" aria-label="Refresh" title="Refresh"><svg><use href="#i-refresh"/></svg></button>
+        <button type="button" class="primary new-btn" id="btnNew"><svg><use href="#i-plus"/></svg><span>New activation</span></button>
+        <div class="menu-wrap">
+          <button type="button" class="avatar" id="btnMenu" aria-haspopup="true" aria-expanded="false" aria-label="Account"><span id="avatarText">T</span></button>
+          <div class="menu" id="menu" hidden>
+            <div class="menu-who"><b id="menuName">typxprouae</b><span>Changes are recorded under this name</span></div>
+            <button type="button" id="btnName">Change my name</button>
+            <button type="button" id="btnInbox">Request inbox</button>
+            <button type="button" id="btnInstallMenu" hidden>Install the app</button>
+            <button type="button" id="btnChangePw">Change portal password</button>
+            <button type="button" id="btnLock">Lock now</button>
+            <button type="button" id="btnForget" class="danger-text">Remove portal access</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main id="app">
+      <!-- Setup (once) -->
+      <section class="panel-center" id="viewSetup" hidden>
+        <div class="brand-hero"><span class="logo big">TypX<b>pro</b></span><span class="sub">Licence Portal</span></div>
+        <h1>Set up the portal</h1>
+        <p class="lead">Done once. The portal works with your private GitHub repositories through a GitHub access key. The key is stored in the portal, locked with your portal password, so afterwards any browser only needs the password.</p>
+        <ol class="steps">
+          <li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">GitHub → new fine-grained access key</a> (signed in as typxprouae).</li>
+          <li>Name: <em>TypX Licence Portal</em>. Expiration: 1 year.</li>
+          <li>Repository access: <em>Only select repositories</em> → <em>typx-activation</em>, <em>typx-portal</em> and <em>typx-requests</em>.</li>
+          <li>Add permissions: <em>Contents</em> → <em>Read and write</em>, and <em>Issues</em> → <em>Read and write</em>.</li>
+          <li>Click <em>Generate token</em>, copy it and paste it below.</li>
+        </ol>
+        <form id="formSetup" autocomplete="off">
+          <label>GitHub access key<input id="setupToken" type="password" required spellcheck="false" placeholder="github_pat_…"></label>
+          <label>Portal password<input id="setupPw" type="password" required minlength="12" autocomplete="new-password"></label>
+          <label>Repeat password<input id="setupPw2" type="password" required minlength="12" autocomplete="new-password"></label>
+          <p class="hint">At least 12 characters; a long phrase is best. This password is the only lock on the portal: anyone with the link and the password can issue licences.</p>
+          <p class="error" id="setupErr" role="alert"></p>
+          <button class="primary wide" type="submit" id="setupBtn">Save and sign in</button>
+        </form>
+      </section>
+
+      <!-- Sign in -->
+      <section class="panel-center narrow" id="viewLogin" hidden>
+        <div class="brand-hero"><span class="logo big">TypX<b>pro</b></span><span class="sub">Licence Portal</span></div>
+        <form id="formLogin" autocomplete="off">
+          <label>User<input value="typxprouae" readonly tabindex="-1"></label>
+          <label>Portal password<input id="loginPw" type="password" required autocomplete="current-password"></label>
+          <p class="error" id="loginErr" role="alert"></p>
+          <button class="primary wide" type="submit" id="loginBtn">Sign in</button>
+        </form>
+      </section>
+
+      <!-- Home -->
+      <section class="view" id="viewHome" hidden>
+        <p class="hello" id="hello"></p>
+        <div class="install-card" id="installCard" hidden></div>
+        <div class="kpis" id="kpis"></div>
+        <div class="home-grid">
+          <section class="card">
+            <div class="card-head"><h2>Needs attention</h2></div>
+            <ul class="list" id="attention"></ul>
+          </section>
+          <section class="card">
+            <div class="card-head"><h2>Recent activity</h2><a href="#/activity" class="more">All activity</a></div>
+            <ol class="feed" id="homeFeed"></ol>
+          </section>
+          <section class="card span2">
+            <div class="card-head"><h2>Demo companies that went live</h2><a href="#/demos?tab=converted" class="more">All conversions</a></div>
+            <div class="table-wrap flat"><table class="grid conv"><thead><tr><th>Demo ID</th><th>Demo company</th><th>Live Client ID</th><th>Activated</th><th>Status</th></tr></thead><tbody id="homeConv"></tbody></table></div>
+            <p class="empty" id="homeConvEmpty" hidden>No demo company has gone live yet.</p>
+          </section>
+        </div>
+      </section>
+
+      <!-- Customers -->
+      <section class="view" id="viewCustomers" hidden>
+        <div class="toolbar">
+          <div class="chips" role="tablist" id="tabs"></div>
+          <input id="search" type="search" placeholder="Search name, Client ID, Demo ID or mobile" aria-label="Search customers">
+        </div>
+        <p class="error" id="mainErr" role="alert"></p>
+        <div class="table-wrap">
+          <table class="grid customers">
+            <thead><tr><th>Customer</th><th>Status</th><th>Licence</th><th class="life-col">AMC</th><th class="num">Users</th><th class="num">Branches</th><th>Modules</th><th></th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <p class="empty" id="empty" hidden></p>
+        </div>
+        <div class="pager" id="pager"></div>
+      </section>
+
+      <!-- One customer -->
+      <section class="view" id="viewCustomer" hidden></section>
+
+      <!-- Demo companies -->
+      <section class="view" id="viewTrials" hidden>
+        <div class="toolbar">
+          <div class="chips" role="tablist" id="trialTabs"></div>
+          <input id="trialSearch" type="search" placeholder="Search name, Demo ID, Client ID, email or mobile" aria-label="Search demo companies">
+        </div>
+        <p class="error" id="trialErr" role="alert"></p>
+        <div class="table-wrap">
+          <table class="grid trials">
+            <thead id="trialHead"></thead>
+            <tbody id="trialRows"></tbody>
+          </table>
+          <p class="empty" id="trialEmpty" hidden></p>
+        </div>
+        <div class="pager" id="trialPager"></div>
+      </section>
+
+      <!-- Requests -->
+      <section class="view" id="viewRequests" hidden>
+        <p class="notice" id="inboxNotice" hidden></p>
+        <p class="error" id="reqErr" role="alert"></p>
+        <div class="req-list" id="reqList"></div>
+        <p class="empty card-empty" id="reqEmpty" hidden></p>
+      </section>
+
+      <!-- Activity: every change to every licence -->
+      <section class="view" id="viewActivity" hidden>
+        <div class="toolbar">
+          <div class="chips" role="tablist" id="actTabs"></div>
+          <input id="actSearch" type="search" placeholder="Search customer, Client ID, person or change" aria-label="Search activity">
+        </div>
+        <ol class="timeline" id="actList"></ol>
+        <p class="empty card-empty" id="actEmpty" hidden></p>
+        <div class="pager" id="actPager"></div>
+        <details class="older" id="olderBox">
+          <summary>Earlier changes recorded by GitHub (before the change log)</summary>
+          <ol class="feed" id="olderList"></ol>
+        </details>
+      </section>
+    </main>
   </div>
-</header>
 
-<main id="app">
-  <!-- Setup (once) -->
-  <section class="panel-center" id="viewSetup" hidden>
-    <h1>Set up the portal</h1>
-    <p class="lead">Done once. The portal works with your private GitHub repositories through a GitHub access key. The key is stored in the portal, locked with your portal password, so afterwards any browser only needs the password.</p>
-    <ol class="steps">
-      <li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">GitHub → new fine-grained access key</a> (signed in as typxprouae).</li>
-      <li>Name: <em>TypX Licence Portal</em>. Expiration: 1 year.</li>
-      <li>Repository access: <em>Only select repositories</em> → <em>typx-activation</em>, <em>typx-portal</em> and <em>typx-requests</em>.</li>
-      <li>Add permissions: <em>Contents</em> → <em>Read and write</em>, and <em>Issues</em> → <em>Read and write</em>.</li>
-      <li>Click <em>Generate token</em>, copy it and paste it below.</li>
-    </ol>
-    <form id="formSetup" autocomplete="off">
-      <label>GitHub access key<input id="setupToken" type="password" required spellcheck="false" placeholder="github_pat_…"></label>
-      <label>Portal password<input id="setupPw" type="password" required minlength="12" autocomplete="new-password"></label>
-      <label>Repeat password<input id="setupPw2" type="password" required minlength="12" autocomplete="new-password"></label>
-      <p class="hint">At least 12 characters; a long phrase is best. This password is the only lock on the portal: anyone with the link and the password can issue licences.</p>
-      <p class="error" id="setupErr" role="alert"></p>
-      <button class="primary" type="submit" id="setupBtn">Save and sign in</button>
-    </form>
-  </section>
-
-  <!-- Sign in -->
-  <section class="panel-center narrow" id="viewLogin" hidden>
-    <h1>Sign in</h1>
-    <form id="formLogin" autocomplete="off">
-      <label>User<input value="typxprouae" readonly tabindex="-1"></label>
-      <label>Portal password<input id="loginPw" type="password" required autocomplete="current-password"></label>
-      <p class="error" id="loginErr" role="alert"></p>
-      <button class="primary" type="submit" id="loginBtn">Sign in</button>
-    </form>
-  </section>
-
-  <!-- Customers -->
-  <section id="viewCustomers" hidden>
-    <div class="stats" id="stats"></div>
-    <div class="toolbar">
-      <div class="tabs" role="tablist" id="tabs"></div>
-      <input id="search" type="search" placeholder="Search name, Client ID or mobile" aria-label="Search customers">
-      <button class="primary" id="btnNew" type="button">New activation</button>
-    </div>
-    <p class="error" id="mainErr" role="alert"></p>
-    <div class="table-wrap">
-      <table class="customers">
-        <thead><tr><th>Customer</th><th>Status</th><th>Licence</th><th class="life-col">AMC</th><th class="num">Users</th><th class="num">Branches</th><th></th></tr></thead>
-        <tbody id="rows"></tbody>
-      </table>
-      <p class="empty" id="empty" hidden></p>
-    </div>
-  </section>
-
-  <!-- Trial installations (registered by TypX Pro by itself) -->
-  <section id="viewTrials" hidden>
-    <div class="toolbar">
-      <h1 class="view-title">Demo companies</h1>
-      <div class="tabs" role="tablist" id="trialTabs"></div>
-      <input id="trialSearch" type="search" placeholder="Search name, Demo ID, email or mobile" aria-label="Search demo companies">
-    </div>
-    <p class="error" id="trialErr" role="alert"></p>
-    <div class="table-wrap">
-      <table class="customers trials">
-        <thead><tr><th>Company</th><th>Demo ID</th><th>Contact</th><th>Installed</th><th class="life-col">Trial</th><th></th></tr></thead>
-        <tbody id="trialRows"></tbody>
-      </table>
-      <p class="empty" id="trialEmpty" hidden></p>
-    </div>
-  </section>
-
-  <!-- Requests from customers' TypX Pro -->
-  <section id="viewRequests" hidden>
-    <div class="toolbar">
-      <h1 class="view-title">Requests</h1>
-      <button class="ghost" id="btnReqRefresh" type="button">Refresh</button>
-    </div>
-    <p class="notice" id="inboxNotice" hidden></p>
-    <p class="error" id="reqErr" role="alert"></p>
-    <div class="req-list" id="reqList"></div>
-    <p class="empty card-empty" id="reqEmpty" hidden></p>
-  </section>
-</main>
+  <nav class="tabbar" id="tabbar" aria-label="Main" hidden>
+    <a href="#/home" data-view="home"><svg><use href="#i-home"/></svg><span>Home</span></a>
+    <a href="#/customers" data-view="customers"><svg><use href="#i-users"/></svg><span>Customers</span></a>
+    <a href="#/demos" data-view="demos"><svg><use href="#i-demo"/></svg><span>Demos</span><span class="dot" id="trialDot" hidden></span></a>
+    <a href="#/requests" data-view="requests"><svg><use href="#i-inbox"/></svg><span>Requests</span><span class="badge" id="reqBadge" hidden></span></a>
+    <a href="#/activity" data-view="activity"><svg><use href="#i-clock"/></svg><span>Activity</span></a>
+  </nav>
+</div>
 
 <div class="scrim" id="scrim" hidden></div>
 
-<!-- Activate / renew / change / move -->
+<!-- Activate / review a request / renew / change / move / AMC -->
 <aside class="drawer" id="drawer" aria-labelledby="drawerTitle" role="dialog" hidden>
-  <div class="drawer-head"><h2 id="drawerTitle">New activation</h2><button class="ghost icon" id="drawerClose" type="button" aria-label="Close">✕</button></div>
+  <div class="drawer-head"><div><h2 id="drawerTitle">New activation</h2><div class="det-sub" id="drawerSub"></div></div><button class="icon-btn" id="drawerClose" type="button" aria-label="Close"><svg><use href="#i-x"/></svg></button></div>
   <form id="formLic" class="drawer-body" autocomplete="off">
+    <div class="review" id="review" hidden></div>
     <div class="readonly-block" id="fromRequest" hidden></div>
     <label id="reqWrap">Activation request code<textarea id="fReq" rows="3" spellcheck="false" placeholder="From a request, or the code the customer copied from Settings → Licence"></textarea><span class="hint" id="reqInfo"></span></label>
     <div class="readonly-block" id="reqFixed" hidden></div>
     <div id="detailsFields">
-    <label>Company name<input id="fName" required maxlength="80"></label>
-    <div class="grid2">
-      <label>Email<input id="fEmail" type="email" maxlength="120"></label>
-      <label>Mobile<input id="fPhone" maxlength="30" inputmode="tel"></label>
-    </div>
-    <label>Contact person <span class="opt">optional</span><input id="fContact" maxlength="80"></label>
-    </div>
-    <fieldset class="amc-box"><legend>AMC (support and updates)</legend>
+      <h3 class="form-h">Customer</h3>
+      <label>Company name<input id="fName" required maxlength="80"></label>
       <div class="grid2">
-        <label>Start date<input id="fAmcStart" type="date"></label>
-        <label>End date<input id="fAmcEnd" type="date"></label>
+        <label>Email<input id="fEmail" type="email" maxlength="120"></label>
+        <label>Mobile<input id="fPhone" maxlength="30" inputmode="tel"></label>
       </div>
-      <div class="quick" id="quickAmc">
-        <button type="button" data-amc="12">1 year from start</button><button type="button" data-amc="renew">Renew +1 year</button><button type="button" data-amc="clear">No AMC</button>
-      </div>
-    </fieldset>
+      <label>Contact person <span class="opt">optional</span><input id="fContact" maxlength="80"></label>
+    </div>
+    <h3 class="form-h">AMC (support and updates)</h3>
+    <div class="grid2">
+      <label>Start date<input id="fAmcStart" type="date"></label>
+      <label>End date<input id="fAmcEnd" type="date"></label>
+    </div>
+    <div class="quick" id="quickAmc">
+      <button type="button" data-amc="12">1 year from start</button><button type="button" data-amc="renew">Renew +1 year</button><button type="button" data-amc="clear">No AMC</button>
+    </div>
     <div id="licFields">
-    <div class="seg" role="radiogroup" aria-label="Licence">
-      <label><input type="radio" name="fTerm" id="fLifetime" value="life" checked><span>Lifetime</span></label>
-      <label><input type="radio" name="fTerm" id="fDated" value="dated"><span>Until a date</span></label>
-    </div>
-    <div id="expWrap" hidden>
-    <label>Valid until<input id="fExp" type="date"></label>
-    <div class="quick" id="quick">
-      <button type="button" data-add="1">+1 month</button><button type="button" data-add="3">+3 months</button><button type="button" data-add="6">+6 months</button><button type="button" data-add="12">+1 year</button>
-    </div>
-    </div>
-    <div class="grid2">
-      <label>Edition<select id="fEdition"><option value="standard">Standard</option><option value="premium">Premium</option></select></label>
-      <label id="graceWrap">Grace days after expiry<input id="fGrace" type="number" min="0" max="60" value="7"></label>
-    </div>
-    <div class="grid2">
-      <label>Users<input id="fUsers" type="number" min="0" max="999" value="5"><span class="hint">0 = unlimited</span></label>
-      <label>Branches<input id="fBranches" type="number" min="0" max="99" value="1"><span class="hint">0 = unlimited</span></label>
-    </div>
-    <fieldset><legend>Modules</legend>
-      <label class="check"><input type="checkbox" id="mAll" checked> All modules</label>
-      <div id="mList" class="mods"></div>
-    </fieldset>
+      <h3 class="form-h">Licence</h3>
+      <div class="seg" role="radiogroup" aria-label="Licence">
+        <label><input type="radio" name="fTerm" id="fLifetime" value="life" checked><span>Lifetime</span></label>
+        <label><input type="radio" name="fTerm" id="fDated" value="dated"><span>Until a date</span></label>
+      </div>
+      <div id="expWrap" hidden>
+        <label>Valid until<input id="fExp" type="date"></label>
+        <div class="quick" id="quick">
+          <button type="button" data-add="1">+1 month</button><button type="button" data-add="3">+3 months</button><button type="button" data-add="6">+6 months</button><button type="button" data-add="12">+1 year</button>
+        </div>
+      </div>
+      <div class="grid2">
+        <label>Edition<select id="fEdition"><option value="standard">Standard</option><option value="premium">Premium</option></select></label>
+        <label id="graceWrap">Grace days after expiry<input id="fGrace" type="number" min="0" max="60" value="7"></label>
+      </div>
+      <div class="grid2">
+        <label>Users<input id="fUsers" type="number" min="0" max="999" value="5"><span class="hint">0 = unlimited</span></label>
+        <label>Branches<input id="fBranches" type="number" min="0" max="99" value="1"><span class="hint">0 = unlimited</span></label>
+      </div>
+      <h3 class="form-h">Modules <span class="opt" id="modCount"></span></h3>
+      <div class="mods" id="mList"></div>
     </div>
     <label>Private note<input id="fNote" maxlength="200"></label>
     <p class="error" id="formErr" role="alert"></p>
     <div class="issue" id="issueBox" hidden></div>
   </form>
-  <div class="drawer-foot"><button class="ghost" type="button" id="drawerCancel">Cancel</button><button class="primary" type="submit" form="formLic" id="saveBtn">Activate</button></div>
-</aside>
-
-<!-- Customer page -->
-<aside class="drawer wide" id="detail" aria-labelledby="detTitle" role="dialog" hidden>
-  <div class="drawer-head"><div><h2 id="detTitle"></h2><div class="det-sub" id="detSub"></div></div><button class="ghost icon" id="detClose" type="button" aria-label="Close">✕</button></div>
-  <div class="drawer-body" id="detBody"></div>
-  <div class="drawer-foot det-actions" id="detActions"></div>
+  <div class="drawer-foot"><button class="ghost danger-text" type="button" id="drawerReject" hidden>Reject request</button><span class="spacer"></span><button class="ghost" type="button" id="drawerCancel">Cancel</button><button class="primary" type="submit" form="formLic" id="saveBtn">Activate</button></div>
 </aside>
 
 <!-- Request inbox setup -->
 <aside class="drawer" id="inbox" aria-labelledby="inboxTitle" role="dialog" hidden>
-  <div class="drawer-head"><h2 id="inboxTitle">Request inbox</h2><button class="ghost icon" id="inboxClose" type="button" aria-label="Close">✕</button></div>
+  <div class="drawer-head"><h2 id="inboxTitle">Request inbox</h2><button class="icon-btn" id="inboxClose" type="button" aria-label="Close"><svg><use href="#i-x"/></svg></button></div>
   <form id="formInbox" class="drawer-body" autocomplete="off">
     <p class="lead">Customers' TypX Pro sends activation requests to your private repository <strong>typx-requests</strong>. It needs its own small access key that can only file requests there. Every request is sealed, so only this portal can read it.</p>
     <div class="readonly-block" id="inboxState"></div>
@@ -195,13 +273,7 @@
     <p class="hint">The portal reminds you 30 days before. Then make a new key and paste it here; customers pick it up by themselves.</p>
     <p class="error" id="inboxErr" role="alert"></p>
   </form>
-  <div class="drawer-foot"><button class="ghost" type="button" id="inboxCancel">Cancel</button><button class="primary" type="submit" form="formInbox" id="inboxBtn">Save and open the inbox</button></div>
-</aside>
-
-<!-- History -->
-<aside class="drawer" id="history" aria-labelledby="histTitle" role="dialog" hidden>
-  <div class="drawer-head"><h2 id="histTitle">History</h2><button class="ghost icon" id="histClose" type="button" aria-label="Close">✕</button></div>
-  <ol class="history drawer-body" id="histList"></ol>
+  <div class="drawer-foot"><span class="spacer"></span><button class="ghost" type="button" id="inboxCancel">Cancel</button><button class="primary" type="submit" form="formInbox" id="inboxBtn">Save and open the inbox</button></div>
 </aside>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>

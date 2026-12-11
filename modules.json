@@ -1,0 +1,435 @@
+{
+  "v": 1,
+  "app": "2.38.0",
+  "legacy": {
+    "queue": "queue",
+    "wallets": "finance/wallets",
+    "commission": "people/commission",
+    "attendance": "people/attendance",
+    "leave": "people/leave"
+  },
+  "groups": [
+    {
+      "key": "general",
+      "en": "Dashboard",
+      "ar": "لوحة التحكم",
+      "items": [
+        {
+          "key": "dashboard",
+          "en": "Dashboard",
+          "ar": "لوحة التحكم",
+          "core": true
+        },
+        {
+          "key": "help",
+          "en": "User Guide",
+          "ar": "دليل المستخدم",
+          "core": true
+        }
+      ]
+    },
+    {
+      "key": "frontDesk",
+      "en": "Counter",
+      "ar": "الكاونتر",
+      "items": [
+        {
+          "key": "front-desk/new",
+          "en": "Counter Sales",
+          "ar": "مبيعات الكاونتر"
+        },
+        {
+          "key": "front-desk/held",
+          "en": "Held Transactions",
+          "ar": "المعاملات المعلّقة"
+        },
+        {
+          "key": "queue",
+          "en": "Token Queue",
+          "ar": "نظام الأرقام"
+        },
+        {
+          "key": "appointments",
+          "en": "Appointments",
+          "ar": "المواعيد"
+        }
+      ]
+    },
+    {
+      "key": "operations",
+      "en": "Applications",
+      "ar": "الطلبات",
+      "items": [
+        {
+          "key": "applications",
+          "en": "Application Tracking",
+          "ar": "تتبع الطلبات",
+          "typing": true
+        },
+        {
+          "key": "run-sheet",
+          "en": "PRO Run Sheet",
+          "ar": "قائمة المندوب اليومية",
+          "typing": true
+        },
+        {
+          "key": "tasks",
+          "en": "Follow-ups & Calendar",
+          "ar": "المتابعات والتقويم"
+        }
+      ]
+    },
+    {
+      "key": "clients",
+      "en": "Customers",
+      "ar": "العملاء",
+      "items": [
+        {
+          "key": "customers",
+          "en": "Customers",
+          "ar": "العملاء"
+        },
+        {
+          "key": "documents",
+          "en": "Documents & Renewals",
+          "ar": "المستندات والتجديدات",
+          "typing": true
+        },
+        {
+          "key": "admin/files",
+          "en": "Files",
+          "ar": "الملفات"
+        }
+      ]
+    },
+    {
+      "key": "salesGroup",
+      "en": "Sales",
+      "ar": "المبيعات",
+      "items": [
+        {
+          "key": "quotations",
+          "en": "Quotations",
+          "ar": "عروض الأسعار"
+        },
+        {
+          "key": "finance/invoices",
+          "en": "Sales Invoices",
+          "ar": "فواتير المبيعات"
+        },
+        {
+          "key": "finance/payments",
+          "en": "Receipts & Refunds",
+          "ar": "المقبوضات والمردودات"
+        },
+        {
+          "key": "packages",
+          "en": "Monthly packages",
+          "ar": "الباقات الشهرية"
+        }
+      ]
+    },
+    {
+      "key": "finance",
+      "en": "Finance",
+      "ar": "المالية",
+      "items": [
+        {
+          "key": "finance/day-closing",
+          "en": "Cash & Day Closing",
+          "ar": "النقدية وإقفال اليوم"
+        },
+        {
+          "key": "finance/expenses",
+          "en": "Expenses",
+          "ar": "المصروفات"
+        },
+        {
+          "key": "finance/payables",
+          "en": "Supplier Payables",
+          "ar": "مستحقات الموردين"
+        },
+        {
+          "key": "finance/bank",
+          "en": "Bank & Cheques",
+          "ar": "البنك والشيكات"
+        },
+        {
+          "key": "finance/bank/matching",
+          "en": "Statement matching",
+          "ar": "مطابقة الكشوف"
+        },
+        {
+          "key": "finance/wallets",
+          "en": "Govt. Fee Wallets",
+          "ar": "محافظ الرسوم الحكومية",
+          "typing": true
+        }
+      ]
+    },
+    {
+      "key": "accountingGroup",
+      "en": "Accounting",
+      "ar": "المحاسبة",
+      "items": [
+        {
+          "key": "finance/accounts",
+          "en": "Chart of Accounts",
+          "ar": "دليل الحسابات"
+        },
+        {
+          "key": "finance/journals",
+          "en": "Journals & Adjustments",
+          "ar": "القيود والتسويات"
+        },
+        {
+          "key": "finance/posting-setups",
+          "en": "Posting Setups",
+          "ar": "إعدادات الترحيل"
+        },
+        {
+          "key": "admin/financial-years",
+          "en": "Financial Years",
+          "ar": "السنوات المالية"
+        }
+      ]
+    },
+    {
+      "key": "people",
+      "en": "Human Resources",
+      "ar": "الموارد البشرية",
+      "items": [
+        {
+          "key": "people/employees",
+          "en": "Employees",
+          "ar": "الموظفون"
+        },
+        {
+          "key": "people/attendance",
+          "en": "Attendance",
+          "ar": "الحضور"
+        },
+        {
+          "key": "people/leave",
+          "en": "Leave Management",
+          "ar": "إدارة الإجازات"
+        },
+        {
+          "key": "people/payroll",
+          "en": "Payroll",
+          "ar": "الرواتب"
+        },
+        {
+          "key": "people/commission",
+          "en": "Commission & Targets",
+          "ar": "العمولات والأهداف"
+        }
+      ]
+    },
+    {
+      "key": "intelligence",
+      "en": "Reports",
+      "ar": "التقارير",
+      "items": [
+        {
+          "key": "reports:customers",
+          "en": "Customer reports",
+          "ar": "تقارير العملاء"
+        },
+        {
+          "key": "reports:applications",
+          "en": "Applications & tracking reports",
+          "ar": "تقارير الطلبات والتتبع",
+          "typing": true
+        },
+        {
+          "key": "reports:sales",
+          "en": "Sales reports",
+          "ar": "تقارير المبيعات"
+        },
+        {
+          "key": "reports:profit",
+          "en": "Profit & commission reports",
+          "ar": "تقارير الأرباح والعمولات"
+        },
+        {
+          "key": "reports:finance",
+          "en": "Financial reports",
+          "ar": "التقارير المالية"
+        },
+        {
+          "key": "reports:vat",
+          "en": "UAE VAT reports",
+          "ar": "تقارير ضريبة القيمة المضافة"
+        },
+        {
+          "key": "reports:einvoicing",
+          "en": "UAE e-invoicing reports",
+          "ar": "تقارير الفوترة الإلكترونية"
+        },
+        {
+          "key": "reports:statements",
+          "en": "Financial statements",
+          "ar": "القوائم المالية"
+        },
+        {
+          "key": "reports:employees",
+          "en": "Employee reports",
+          "ar": "تقارير الموظفين"
+        },
+        {
+          "key": "reports:documents",
+          "en": "Document reports",
+          "ar": "تقارير المستندات",
+          "typing": true
+        }
+      ]
+    },
+    {
+      "key": "settings.company",
+      "en": "Settings: Company",
+      "ar": "الإعدادات: الشركة",
+      "items": [
+        {
+          "key": "admin/settings",
+          "en": "Company Settings",
+          "ar": "إعدادات الشركة",
+          "core": true
+        },
+        {
+          "key": "admin/branches",
+          "en": "Branches",
+          "ar": "الفروع",
+          "core": true
+        }
+      ]
+    },
+    {
+      "key": "settings.security",
+      "en": "Settings: Users & security",
+      "ar": "الإعدادات: المستخدمون والأمان",
+      "items": [
+        {
+          "key": "admin/users",
+          "en": "Users & Roles",
+          "ar": "المستخدمون والأدوار",
+          "core": true
+        },
+        {
+          "key": "admin/users:roles",
+          "en": "Roles & permissions",
+          "ar": "الأدوار والصلاحيات",
+          "core": true
+        },
+        {
+          "key": "admin/audit",
+          "en": "Audit Trail",
+          "ar": "سجل التدقيق"
+        }
+      ]
+    },
+    {
+      "key": "settings.catalogue",
+      "en": "Settings: Catalogue & master data",
+      "ar": "الإعدادات: الخدمات والبيانات الرئيسية",
+      "items": [
+        {
+          "key": "catalogue/services",
+          "en": "Services & Pricing",
+          "ar": "الخدمات والأسعار"
+        },
+        {
+          "key": "catalogue/authorities",
+          "en": "Government Departments",
+          "ar": "الدوائر الحكومية",
+          "typing": true
+        },
+        {
+          "key": "admin/masters",
+          "en": "Master data",
+          "ar": "البيانات الرئيسية"
+        }
+      ]
+    },
+    {
+      "key": "settings.communication",
+      "en": "Settings: Messages & templates",
+      "ar": "الإعدادات: الرسائل والقوالب",
+      "items": [
+        {
+          "key": "admin/notifications",
+          "en": "Notification Setup",
+          "ar": "إعداد الإشعارات"
+        },
+        {
+          "key": "admin/print",
+          "en": "Print Templates",
+          "ar": "قوالب الطباعة"
+        }
+      ]
+    },
+    {
+      "key": "settings.integrations",
+      "en": "Settings: Integrations",
+      "ar": "الإعدادات: التكاملات",
+      "items": [
+        {
+          "key": "einvoicing",
+          "en": "E-invoicing",
+          "ar": "الفوترة الإلكترونية"
+        },
+        {
+          "key": "admin/integrations",
+          "en": "Integrations",
+          "ar": "التكاملات"
+        },
+        {
+          "key": "admin/devices",
+          "en": "Devices",
+          "ar": "الأجهزة"
+        },
+        {
+          "key": "admin/sync",
+          "en": "Offline Sync",
+          "ar": "المزامنة دون اتصال"
+        }
+      ]
+    },
+    {
+      "key": "settings.data",
+      "en": "Settings: Data",
+      "ar": "الإعدادات: البيانات",
+      "items": [
+        {
+          "key": "admin/backups",
+          "en": "Backup & Restore",
+          "ar": "النسخ الاحتياطي والاستعادة",
+          "core": true
+        },
+        {
+          "key": "admin/data",
+          "en": "Data Import / Export",
+          "ar": "استيراد / تصدير البيانات"
+        },
+        {
+          "key": "admin/data-removal",
+          "en": "Remove Data by Period",
+          "ar": "حذف البيانات حسب الفترة"
+        }
+      ]
+    },
+    {
+      "key": "settings.licence",
+      "en": "Settings: Licence",
+      "ar": "الإعدادات: الترخيص",
+      "items": [
+        {
+          "key": "admin/licence",
+          "en": "Licence",
+          "ar": "الترخيص",
+          "core": true
+        }
+      ]
+    }
+  ]
+}

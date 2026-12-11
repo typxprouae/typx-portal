@@ -3,8 +3,13 @@
  *   to this page (AES-GCM, key from the portal password with PBKDF2), so any browser only needs the password.
  * - Customers: approvals/*.json in the private repository typx-activation. GitHub Actions there signs every
  *   change and publishes the key; the customer's TypX Pro picks it up by itself.
+ * - Every change is added to the approval's "history" (who, when, each value before and after); it is never
+ *   rewritten. Older changes stay readable from the GitHub commit list.
+ * - Modules: modules.json next to this page lists every module and submodule of TypX Pro (written from the app
+ *   by scripts/licence-catalogue.ts). A licence lists the ones switched off in "modulesOff".
  * - Requests: customers' TypX Pro files sealed requests (ECDH P-256 + AES-GCM) as issues in the private
- *   repository typx-requests; only this portal can open them. */
+ *   repository typx-requests; only this portal can open them. Usage reports (users and branches in use) arrive
+ *   as a sealed comment on each installation's registration. */
 "use strict";
 (() => {
   const REPO = "typxprouae/typx-activation";
@@ -13,10 +18,13 @@
   const API = "https://api.github.com";
   const ITER = 600000;
   const IDLE_MS = 20 * 60 * 1000;
-  const MODULES = [["queue", "Queue and tokens"], ["wallets", "Customer wallets"], ["commission", "Commission"], ["attendance", "Attendance"], ["leave", "Leave"]];
+  const PAGE = 20;
   const KINDS = { new: "New activation", move: "Moved to a new PC", renew: "Renewal / AMC", upgrade: "More users or branches" };
   const LIFETIME = "9999-12-31";
   const AMC_DUE = 30;
+  // Used until modules.json loads (and by licences made before it): the five modules older licences could limit.
+  const LEGACY = { queue: "queue", wallets: "finance/wallets", commission: "people/commission", attendance: "people/attendance", leave: "people/leave" };
+  const FALLBACK_CATALOG = { v: 1, legacy: LEGACY, groups: [{ key: "optional", en: "Optional modules", items: [["queue", "Queue and tokens"], ["finance/wallets", "Customer wallets"], ["people/commission", "Commission"], ["people/attendance", "Attendance"], ["people/leave", "Leave"]].map(([key, en]) => ({ key, en })) }] };
   const $ = (id) => document.getElementById(id);
   const enc = new TextEncoder();
   const dec = new TextDecoder();
@@ -28,28 +36,34 @@
   let customers = [];
   let requests = [];
   let trials = [];
-  let trialFilter = "active";
+  let catalog = FALLBACK_CATALOG;
   let inboxCfg = null;
-  let filter = "all";
-  let view = "customers";
+  let loaded = false;
+  let filter = "all", page = 1;
+  let trialFilter = "active", trialPage = 1;
+  let actFilter = "all", actPage = 1;
+  let view = "home";
+  let current = null; // the customer page's path
   let editing = null; // { mode, c, req }
-  let idleTimer = 0;
-  let pollTimer = 0;
+  let idleTimer = 0, pollTimer = 0, fastTimer = 0;
+  let syncedAt = 0;
+  const usageCache = new Map();
   const token = () => secrets && secrets.gh;
 
   /* ---------- helpers ---------- */
   const el = (tag, props = {}, ...kids) => {
     const n = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
-      if (v == null) continue;
+      if (v == null || v === false) continue;
       if (k === "class") n.className = v;
       else if (k === "text") n.textContent = v;
       else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
-      else n.setAttribute(k, v);
+      else n.setAttribute(k, v === true ? "" : v);
     }
     for (const k of kids.flat()) if (k != null && k !== false) n.append(k);
     return n;
   };
+  const svg = (name) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); const u = document.createElementNS("http://www.w3.org/2000/svg", "use"); u.setAttribute("href", `#i-${name}`); s.append(u); return s; };
   const b64 = (buf) => { let s = ""; for (const x of new Uint8Array(buf)) s += String.fromCharCode(x); return btoa(s); };
   const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
   const utf8ToB64 = (s) => b64(enc.encode(s));
@@ -59,8 +73,16 @@
   const addMonths = (iso, m) => { const d = new Date(iso + "T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() + m); return d.toISOString().slice(0, 10); };
   const days = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 864e5);
   const fmt = (iso) => (iso ? new Date(iso.slice(0, 10) + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "—");
-  const fmtTime = (iso) => new Date(iso).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
-  const toast = (msg) => { const t = $("toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("on"), 3200); };
+  const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) : "—");
+  const ago = (iso) => {
+    const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+    if (s < 60) return "just now";
+    if (s < 3600) return `${Math.round(s / 60)} min ago`;
+    if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+    if (s < 86400 * 7) return `${Math.round(s / 86400)} days ago`;
+    return fmt(iso);
+  };
+  const toast = (msg) => { const t = $("toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("on"), 3400); };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   async function sha256(s) { return new Uint8Array(await subtle.digest("SHA-256", enc.encode(s))); }
   const hex = (u8) => [...u8].map((x) => x.toString(16).padStart(2, "0")).join("");
@@ -71,14 +93,32 @@
       return r && r.c && r.i ? r : null;
     } catch { return null; }
   }
-  const modsText = (m) => (!m || m.includes("all") ? "All modules" : m.map((x) => (MODULES.find(([k]) => k === x) || [x, x])[1]).join(", ") || "Core only");
-  const allMods = (m) => !m || m.includes("all") || MODULES.every(([k]) => m.includes(k));
   /** Light encoding of the inbox key on the public key site (same as TypX Pro's request.ts). */
   async function mask(text) {
     const k = await sha256("typx-inbox-v1");
     const b = enc.encode(text).map((x, i) => x ^ k[i % k.length]);
     return b64(b).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
+  const me = () => (localStorage.getItem("typx-portal-name") || "typxprouae").slice(0, 60);
+  const unlimited = (n) => (n ? String(n) : "Unlimited");
+  function bar(key, pct) {
+    const f = el("div", { class: `fill ${key}` });
+    f.style.width = `${pct}%`; // through the style object: allowed by the page's security policy
+    return f;
+  }
+  function pager(box, total, cur, set) {
+    const pages = Math.max(1, Math.ceil(total / PAGE));
+    if (pages <= 1) return box.replaceChildren();
+    const b = (label, p, dis, aria) => el("button", { type: "button", disabled: dis, "aria-label": aria, "aria-current": p === cur && !aria ? "page" : null, onclick: () => set(p) }, label);
+    const nums = [];
+    for (let p = 1; p <= pages; p++) if (p === 1 || p === pages || Math.abs(p - cur) <= 1) nums.push(p); else if (nums[nums.length - 1] !== "…") nums.push("…");
+    box.replaceChildren(
+      el("span", { class: "pager-info", text: `${(cur - 1) * PAGE + 1}–${Math.min(total, cur * PAGE)} of ${total}` }),
+      b("‹", cur - 1, cur === 1, "Previous page"),
+      ...nums.map((p) => (p === "…" ? el("span", { class: "gap", text: "…" }) : b(String(p), p, false))),
+      b("›", cur + 1, cur === pages, "Next page"));
+  }
+  const skeletonRows = (n, cols) => Array.from({ length: n }, () => el("tr", { class: "skel" }, ...Array.from({ length: cols }, () => el("td", {}, el("span", { class: "sk" })))));
 
   /* ---------- the vault: secrets locked with the portal password ---------- */
   async function deriveKey(password, salt, iter = ITER) {
@@ -142,6 +182,108 @@
   };
   const writeFile = (path, text, message, sha) => gh(`/repos/${REPO}/contents/${path}`, { method: "PUT", body: JSON.stringify({ message, content: utf8ToB64(text), ...(sha ? { sha } : {}) }) });
 
+  /* ---------- modules (every module and submodule of TypX Pro) ---------- */
+  async function loadCatalog() {
+    try {
+      const r = await fetch(`modules.json?t=${Date.now()}`, { cache: "no-store" });
+      const j = r.ok ? await r.json() : null;
+      if (j && Array.isArray(j.groups) && j.groups.length) catalog = j;
+    } catch { /* keep the built-in list */ }
+  }
+  const catItems = () => catalog.groups.flatMap((g) => g.items.map((i) => ({ ...i, group: g })));
+  const optional = () => catItems().filter((i) => !i.core);
+  const itemName = (key) => { const i = catItems().find((x) => x.key === key); return i ? i.en : key; };
+  const legacyMap = () => catalog.legacy || LEGACY;
+  /** Submodules a licence leaves out (same rule as TypX Pro: modulesOff, plus older licences' module list). */
+  function offOf(a) {
+    const off = new Set((a.modulesOff || []).filter((k) => typeof k === "string"));
+    const mods = a.modules || ["all"];
+    if (!mods.includes("all")) for (const [old, key] of Object.entries(legacyMap())) if (!mods.includes(old)) off.add(key);
+    for (const i of catItems()) if (i.core) off.delete(i.key);
+    return off;
+  }
+  /** The "modules" field older TypX Pro builds read: "all", or the optional modules they know that are on. */
+  function legacyModules(off) {
+    const on = Object.entries(legacyMap()).filter(([, key]) => !off.has(key)).map(([old]) => old);
+    return on.length === Object.keys(legacyMap()).length ? ["all"] : on;
+  }
+  const modsText = (a) => { const off = offOf(a); const n = optional().length; return off.size ? `${n - [...off].filter((k) => optional().some((i) => i.key === k)).length} of ${n}` : "All modules"; };
+
+  /** A module picker (grouped switches). `off` is a Set it changes; onChange runs after each change. */
+  function modulePicker(box, off, onChange = () => {}, locked = false) {
+    const total = optional().length;
+    const sync = () => {
+      for (const inp of box.querySelectorAll("input[data-key]")) inp.checked = !off.has(inp.dataset.key);
+      for (const g of box.querySelectorAll("[data-group]")) {
+        const keys = [...g.querySelectorAll("input[data-key]")].map((x) => x.dataset.key);
+        const on = keys.filter((k) => !off.has(k)).length;
+        const gi = g.querySelector("input[data-all]");
+        gi.checked = on === keys.length; gi.indeterminate = on > 0 && on < keys.length;
+        g.querySelector(".g-n").textContent = `${on}/${keys.length}`;
+      }
+      const all = box.querySelector("input[data-every]");
+      const offCount = [...off].filter((k) => optional().some((i) => i.key === k)).length;
+      all.checked = offCount === 0; all.indeterminate = offCount > 0 && offCount < total;
+      const sum = box.querySelector(".mods-sum");
+      sum.textContent = offCount ? `${total - offCount} of ${total} included` : `All ${total} included`;
+      onChange();
+    };
+    const every = el("label", { class: "check every" }, el("input", { type: "checkbox", "data-every": "1", disabled: locked, onchange: (e) => { off.clear(); if (!e.target.checked) for (const i of optional()) off.add(i.key); sync(); } }), el("b", { text: "All modules" }), el("span", { class: "mods-sum" }));
+    const groups = catalog.groups.map((g) => {
+      const items = g.items.filter((i) => !i.core);
+      const always = g.items.filter((i) => i.core);
+      if (!items.length) return null;
+      return el("details", { class: "mgroup", "data-group": g.key },
+        el("summary", {},
+          el("label", { class: "check", onclick: (e) => e.stopPropagation() }, el("input", { type: "checkbox", "data-all": "1", disabled: locked, onchange: (e) => { for (const i of items) (e.target.checked ? off.delete(i.key) : off.add(i.key)); sync(); } }), el("span", { text: g.en })),
+          el("span", { class: "g-n" })),
+        el("div", { class: "mitems" },
+          ...items.map((i) => el("label", { class: "check sw" }, el("input", { type: "checkbox", "data-key": i.key, disabled: locked, onchange: (e) => { e.target.checked ? off.delete(i.key) : off.add(i.key); sync(); } }), el("span", { text: i.en }), i.typing ? el("small", { text: "Typing centres" }) : null)),
+          always.length ? el("p", { class: "always", text: `Always included: ${always.map((i) => i.en).join(", ")}` }) : null));
+    });
+    box.replaceChildren(every, ...groups.filter(Boolean));
+    sync();
+  }
+
+  /* ---------- change history (append-only, in each approval) ---------- */
+  const FIELDS = [
+    ["licensee", "Company name"], ["companyCode", "Client ID"], ["contact", "Contact"], ["phone", "Mobile"], ["email", "Email"],
+    ["edition", "Edition"], ["term", "Licence"], ["graceDays", "Grace days"], ["amcStart", "AMC start"], ["amcEnd", "AMC end"],
+    ["maxUsers", "Users"], ["maxBranches", "Branches"], ["suspended", "Suspended"], ["pc", "PC"], ["note", "Private note"],
+  ];
+  function valueOf(a, f) {
+    if (!a) return "";
+    switch (f) {
+      case "term": return a.lifetime ? "Lifetime" : a.expiresAt ? `Until ${fmt(a.expiresAt)}` : "";
+      case "edition": return a.edition === "premium" ? "Premium" : a.edition ? "Standard" : "";
+      case "maxUsers": case "maxBranches": return a.licensee ? unlimited(a[f]) : "";
+      case "amcStart": case "amcEnd": return a[f] ? fmt(a[f]) : "";
+      case "graceDays": return a.lifetime || !a.licensee ? "" : String(a.graceDays ?? 7);
+      case "suspended": return a.suspended ? "Yes" : a.issued || a.history ? "No" : "";
+      case "pc": { const r = parseRequest(a.request || ""); return r ? `PC ${r.i.slice(0, 8)}` : ""; }
+      default: return a[f] == null ? "" : String(a[f]);
+    }
+  }
+  /** Every value that differs, plus each module switched on or off. */
+  function diff(before, after) {
+    const out = [];
+    for (const [f, label] of FIELDS) {
+      const x = valueOf(before, f), y = valueOf(after, f);
+      if (x !== y) out.push({ field: f, label, from: x || "—", to: y || "—" });
+    }
+    const was = before ? offOf(before) : new Set(), now = offOf(after);
+    for (const i of optional()) {
+      const a = !was.has(i.key), b = !now.has(i.key);
+      if (before && a !== b) out.push({ field: `module:${i.key}`, label: `Module: ${i.en}`, from: a ? "Included" : "Not included", to: b ? "Included" : "Not included" });
+    }
+    if (!before && now.size) out.push({ field: "modules", label: "Modules", from: "—", to: `${modsText(after)} included` });
+    return out;
+  }
+  function withHistory(before, after, action, extra = {}) {
+    const entry = { at: new Date().toISOString(), by: me(), action, changes: diff(before, after), ...extra };
+    return { ...after, history: [...((before && before.history) || []), entry] };
+  }
+
   /* ---------- status of one customer ---------- */
   function statusOf(a) {
     if (a.signError && a.signError.revision === (a.revision ?? 1)) return { key: "problem", label: "Problem" };
@@ -159,6 +301,7 @@
     const left = days(today(), a.amcEnd);
     return { key: left < 0 ? "expired" : left <= AMC_DUE ? "due" : "active", left };
   }
+  const pill = (st) => el("span", { class: `pill s-${st.key}`, text: st.label });
   /**
    * Client IDs. A demo (trial) company is "Demo:100042" (100000 + its registration number here, so unique); when it
    * goes live it becomes "TXP:100042", the same number. Offline demos carry "Demo:5xxxxx" until they register.
@@ -178,35 +321,84 @@
     while (taken.has(`TXP:${max + 1}`)) max++;
     return `TXP:${max + 1}`;
   }
+  /** The demo registration of a customer (same PC, or its Demo number went live as TXP:<same number>). */
+  function trialOf(c) {
+    const n = /^TXP:(\d+)$/i.exec(c.code);
+    return trials.find((t) => (t.installId && t.installId === c.installId) || (n && demoNum(demoIdOf(t)) === Number(n[1])) || (c.a.fromDemo && c.a.fromDemo.issue === t.number)) || null;
+  }
+  /** Demo companies that went live: Demo ID, demo name, Live Client ID, activation date, current status. */
+  function conversions() {
+    return customers
+      .map((c) => {
+        const t = trialOf(c);
+        const demo = (c.a.fromDemo && c.a.fromDemo.id) || c.a.trialId || (t ? demoIdOf(t) : null);
+        if (!demo) return null;
+        return { c, demo, name: (c.a.fromDemo && c.a.fromDemo.company) || (t && t.body && t.body.company) || c.a.licensee, at: c.a.createdAt || c.a.issued, installed: (c.a.fromDemo && c.a.fromDemo.installed) || (t && t.body && t.body.trialStart) };
+      })
+      .filter(Boolean)
+      .sort((x, y) => String(y.at || "").localeCompare(String(x.at || "")));
+  }
 
-  /* ---------- views ---------- */
-  function show(v) {
-    for (const id of ["viewSetup", "viewLogin", "viewCustomers", "viewTrials", "viewRequests"]) $(id).hidden = id !== v;
-    const inside = v === "viewCustomers" || v === "viewTrials" || v === "viewRequests";
-    $("barActions").hidden = !inside;
-    $("nav").hidden = !inside;
+  /* ---------- navigation (hash routes, so Back works in the installed app) ---------- */
+  const TITLES = { home: "Home", customers: "Customers", customer: "Customer", demos: "Demo companies", requests: "Requests", activity: "Activity" };
+  const VIEW_ID = { home: "viewHome", customers: "viewCustomers", customer: "viewCustomer", demos: "viewTrials", requests: "viewRequests", activity: "viewActivity" };
+  function show(id) {
+    for (const v of ["viewSetup", "viewLogin", ...Object.values(VIEW_ID)]) $(v).hidden = v !== id;
+    const inside = !!secrets;
+    $("rail").hidden = $("top").hidden = $("tabbar").hidden = !inside;
+    document.body.classList.toggle("locked", !inside);
   }
-  function go(v) {
+  function route() {
+    if (!secrets) return;
+    const h = location.hash.replace(/^#\/?/, "");
+    const [name, rest] = h.split("?");
+    const parts = name.split("/");
+    const v = TITLES[parts[0]] ? parts[0] : "home";
+    const params = new URLSearchParams(rest || "");
     view = v;
-    for (const b of $("nav").querySelectorAll("button")) {
-      if (b.dataset.view === v) b.setAttribute("aria-current", "page");
-      else b.removeAttribute("aria-current");
+    current = v === "customer" ? decodeURIComponent(parts.slice(1).join("/")) : null;
+    if (v === "demos" && params.get("tab")) { trialFilter = params.get("tab"); trialPage = 1; }
+    if (v === "customers" && params.get("f")) { filter = params.get("f"); page = 1; }
+    for (const a of document.querySelectorAll("[data-view]")) {
+      const on = a.dataset.view === (v === "customer" ? "customers" : v);
+      if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
     }
-    show(v === "requests" ? "viewRequests" : v === "trials" ? "viewTrials" : "viewCustomers");
+    $("btnBack").hidden = v !== "customer";
+    const sec = $(VIEW_ID[v]);
+    show(VIEW_ID[v]);
+    sec.classList.remove("enter"); void sec.offsetWidth; sec.classList.add("enter");
+    renderView();
+    $("app").scrollTop = 0; window.scrollTo(0, 0);
   }
-  $("nav").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) go(b.dataset.view); });
+  const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
+  window.addEventListener("hashchange", route);
+  $("btnBack").addEventListener("click", () => (history.length > 1 ? history.back() : go("#/customers")));
+  function renderView() {
+    if (!secrets) return;
+    $("pageTitle").textContent = view === "customer" ? (customerAt(current) ? customerAt(current).a.licensee : "Customer") : TITLES[view];
+    if (view === "home") renderHome();
+    else if (view === "customers") render();
+    else if (view === "customer") renderCustomer();
+    else if (view === "demos") renderTrials();
+    else if (view === "requests") renderRequests();
+    else if (view === "activity") renderActivity();
+    renderCounts();
+  }
+  const customerAt = (path) => customers.find((c) => c.path === path) || null;
+  const openCustomer = (c) => go(`#/customer/${encodeURIComponent(c.path)}`);
 
   async function start() {
     await loadVault();
-    if (!vault) { show("viewSetup"); $("setupToken").focus(); return; }
-    show("viewLogin");
+    show(vault ? "viewLogin" : "viewSetup");
+    if (!vault) { $("setupToken").focus(); return; }
     $("loginPw").value = "";
     $("loginPw").focus();
   }
   function lock(msg) {
-    secrets = null; pw = null; customers = []; requests = []; trials = [];
-    clearInterval(pollTimer);
-    $("rows").replaceChildren(); $("reqList").replaceChildren(); $("trialRows").replaceChildren();
+    secrets = null; pw = null; customers = []; requests = []; trials = []; loaded = false;
+    usageCache.clear();
+    clearInterval(pollTimer); clearTimeout(fastTimer);
+    $("rows").replaceChildren(); $("reqList").replaceChildren(); $("trialRows").replaceChildren(); $("viewCustomer").replaceChildren(); $("actList").replaceChildren();
     closeDrawers();
     start().then(() => { if (msg) $("loginErr").textContent = msg; });
   }
@@ -214,7 +406,7 @@
     clearTimeout(idleTimer);
     if (secrets) idleTimer = setTimeout(() => lock("Locked after 20 minutes without activity."), IDLE_MS);
   }
-  ["click", "keydown"].forEach((e) => document.addEventListener(e, bumpIdle, { passive: true }));
+  ["click", "keydown", "touchstart"].forEach((e) => document.addEventListener(e, bumpIdle, { passive: true }));
 
   $("formSetup").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -243,9 +435,11 @@
     e.preventDefault();
     $("loginErr").textContent = "";
     $("loginBtn").disabled = true;
+    $("loginBtn").textContent = "Opening…";
     const p = $("loginPw").value;
     const s = await openVault(p);
     $("loginBtn").disabled = false;
+    $("loginBtn").textContent = "Sign in";
     if (!s) {
       failures++;
       $("loginErr").textContent = failures >= 5 ? "Wrong password. Wait a moment before trying again." : "Wrong password.";
@@ -259,28 +453,62 @@
   });
 
   async function enter() {
-    go(view);
+    renderMe();
+    if (!location.hash || location.hash === "#") history.replaceState(null, "", "#/home");
+    route();
     bumpIdle();
     await load();
     clearInterval(pollTimer);
-    pollTimer = setInterval(() => secrets && !document.hidden && loadRequests().then(renderRequests), 15000);
+    // Live: requests and demo registrations every 15 seconds; customers too, so a signed key shows at once.
+    pollTimer = setInterval(() => { if (secrets && !document.hidden) refresh(false); }, 15000);
   }
   async function load() {
-    await Promise.all([loadCustomers(), loadInboxCfg()]);
-    render();
+    await Promise.all([loadCustomers(), loadInboxCfg(), loadCatalog()]);
+    renderView();
     await loadRequests();
-    renderRequests();
+    loaded = true;
+    syncedAt = Date.now();
+    $("sync").textContent = "Live · updated just now";
+    renderView();
+    watchSigning();
   }
+  /** Reloads everything (quietly, or with a toast when asked). */
+  async function refresh(loud) {
+    $("btnRefresh").classList.add("spin");
+    try {
+      await loadCustomers(true);
+      await loadRequests();
+      syncedAt = Date.now();
+      renderView();
+      watchSigning();
+      if (loud) toast("Up to date");
+    } finally { $("btnRefresh").classList.remove("spin"); }
+  }
+  $("btnRefresh").addEventListener("click", () => refresh(true));
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && secrets && loaded && Date.now() - syncedAt > 10000) refresh(false); });
+  /** While a key is being signed, the list checks every 5 seconds, so "Signing…" turns into the new state by itself. */
+  function watchSigning(round = 0) {
+    clearTimeout(fastTimer);
+    if (!secrets || !customers.some((c) => statusOf(c.a).key === "pending") || round > 40) return;
+    fastTimer = setTimeout(async () => {
+      if (!secrets) return;
+      if (!document.hidden) { await loadCustomers(true); syncedAt = Date.now(); renderView(); }
+      watchSigning(round + 1);
+    }, 5000);
+  }
+  setInterval(() => { if (secrets && syncedAt) $("sync").textContent = `Live · updated ${ago(new Date(syncedAt).toISOString())}`; }, 5000);
 
   /* ---------- customers ---------- */
-  async function loadCustomers() {
+  async function loadCustomers(quiet = false) {
     $("mainErr").textContent = "";
-    $("empty").hidden = false;
-    $("empty").textContent = "Loading customers…";
     try {
       const list = (await gh(`/repos/${REPO}/contents/approvals`)) || [];
       const files = list.filter((f) => f.type === "file" && f.name.endsWith(".json"));
+      const old = new Map(customers.map((c) => [c.path, c]));
       customers = (await Promise.all(files.map(async (f) => {
+        // Unchanged files (same sha) are not downloaded again.
+        const was = old.get(f.path);
+        if (was && f.sha && was.sha === f.sha) return was;
         const r = await readFile(f.path);
         if (!r) return null;
         try {
@@ -290,41 +518,29 @@
         } catch { return null; }
       }))).filter(Boolean);
     } catch (err) {
-      $("empty").hidden = true;
-      $("mainErr").textContent = err.message;
+      if (!quiet) $("mainErr").textContent = err.message;
     }
   }
 
-  const TABS = [["all", "All"], ["problem", "Problem"], ["lifetime", "Lifetime"], ["amcDue", "AMC due"], ["amcExpired", "AMC expired"], ["noAmc", "No AMC"], ["expiring", "Expiring soon"], ["grace", "In grace"], ["expired", "Expired"], ["suspended", "Suspended"], ["pending", "Signing"]];
+  const TABS = [["all", "All"], ["attention", "Needs attention"], ["problem", "Problem"], ["active", "Active"], ["lifetime", "Lifetime"], ["amcDue", "AMC due"], ["amcExpired", "AMC expired"], ["noAmc", "No AMC"], ["expiring", "Expiring soon"], ["grace", "In grace"], ["expired", "Expired"], ["suspended", "Suspended"], ["pending", "Signing"]];
   /** Every filter a customer falls under (a customer can be Lifetime and AMC due at once). */
   function keysOf(c) {
     const st = statusOf(c.a).key, amc = amcOf(c.a).key;
     const k = new Set(["all", st]);
+    if (["problem", "expired", "grace", "expiring"].includes(st)) k.add("attention");
     if (c.a.lifetime) k.add("lifetime");
     if (amc === "due") k.add("amcDue");
     if (amc === "expired") k.add("amcExpired");
     if (amc === "none") k.add("noAmc");
     return k;
   }
-  /** Summary tiles; each one is also a shortcut to its list. */
-  function renderStats(counts) {
-    const activeTrials = trials.filter((t) => trialState(t).key === "trial").length;
-    const tile = (v, l, tone, onclick, pressed) => el("button", { type: "button", class: `stat t-${tone}`, "aria-pressed": String(!!pressed), onclick }, el("span", { class: "v", text: String(v) }), el("span", { class: "l", text: l }));
-    const pick = (k) => () => { filter = filter === k ? "all" : k; render(); };
-    $("stats").replaceChildren(
-      tile(customers.length, "Customers", "blue", pick("all"), filter === "all"),
-      tile(counts.lifetime || 0, "Lifetime", "gold", pick("lifetime"), filter === "lifetime"),
-      tile(counts.amcDue || 0, `AMC due in ${AMC_DUE} days`, "warn", pick("amcDue"), filter === "amcDue"),
-      tile(counts.amcExpired || 0, "AMC expired", "bad", pick("amcExpired"), filter === "amcExpired"),
-      tile(activeTrials, "On trial", "blue", () => go("trials")));
-  }
+  const chip = (label, n, on, onclick) => el("button", { type: "button", role: "tab", "aria-selected": String(on), onclick }, label, n == null ? null : el("span", { class: "n", text: String(n) }));
   function render() {
+    if (!loaded && !customers.length) { $("rows").replaceChildren(...skeletonRows(6, 8)); $("empty").hidden = true; return; }
     const counts = {};
     for (const c of customers) for (const k of keysOf(c)) counts[k] = (counts[k] || 0) + 1;
     if (filter !== "all" && !counts[filter]) filter = "all";
-    renderStats(counts);
-    $("tabs").replaceChildren(...TABS.filter(([k]) => k === "all" || counts[k]).map(([k, label]) =>
-      el("button", { type: "button", role: "tab", "aria-selected": String(filter === k), onclick: () => { filter = k; render(); } }, label, el("span", { class: "n", text: String(counts[k] || 0) }))));
+    $("tabs").replaceChildren(...TABS.filter(([k]) => k === "all" || counts[k]).map(([k, label]) => chip(label, counts[k] || 0, filter === k, () => { filter = k; page = 1; render(); })));
     const q = $("search").value.trim().toLowerCase();
     // Soonest date that needs attention first: the AMC end, or a dated licence's expiry.
     const soon = (a) => [a.amcEnd, a.lifetime ? null : a.expiresAt].filter(Boolean).sort()[0] || LIFETIME;
@@ -332,14 +548,11 @@
       .filter((c) => keysOf(c).has(filter))
       .filter((c) => !q || [c.a.licensee, c.code, c.a.trialId, c.a.phone, c.a.email, c.a.contact].some((x) => (x || "").toLowerCase().includes(q)))
       .sort((x, y) => soon(x.a).localeCompare(soon(y.a)));
-    $("rows").replaceChildren(...shown.map(row));
+    page = Math.min(page, Math.max(1, Math.ceil(shown.length / PAGE)));
+    $("rows").replaceChildren(...shown.slice((page - 1) * PAGE, page * PAGE).map(row));
     $("empty").hidden = shown.length > 0;
-    $("empty").textContent = customers.length ? "No customers match." : "No customers yet. Trials and requests from TypX Pro appear under Trials and Requests.";
-  }
-  function bar(key, pct) {
-    const f = el("div", { class: `fill ${key}` });
-    f.style.width = `${pct}%`; // through the style object: allowed by the page's security policy
-    return f;
+    $("empty").textContent = customers.length ? "No customers match." : "No customers yet. Demo companies and requests from TypX Pro appear under Demo companies and Requests.";
+    pager($("pager"), shown.length, page, (p) => { page = p; render(); });
   }
   function lifeCell(a, st) {
     if (a.lifetime) return el("span", { class: "badge-life", text: "Lifetime" });
@@ -359,61 +572,232 @@
   function row(c) {
     const a = c.a, st = statusOf(a);
     const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
-    return el("tr", { onclick: () => openDetail(c) },
-      el("td", { class: "who" }, el("b", { text: a.licensee || "—" }), el("span", { class: "code", text: `${c.code} · ${a.edition === "premium" ? "Premium" : "Standard"}` })),
-      el("td", {}, el("span", { class: `pill s-${st.key}`, text: st.label })),
-      el("td", {}, lifeCell(a, st)),
-      el("td", {}, amcCell(a)),
-      el("td", { class: "num", text: a.maxUsers ? String(a.maxUsers) : "Unlimited" }),
-      el("td", { class: "num", text: a.maxBranches ? String(a.maxBranches) : "Unlimited" }),
+    return el("tr", { onclick: () => openCustomer(c), tabindex: "0", onkeydown: (e) => { if (e.key === "Enter") openCustomer(c); } },
+      el("td", { class: "who", "data-l": "Customer" }, el("b", { text: a.licensee || "—" }), el("span", { class: "code", text: `${c.code} · ${a.edition === "premium" ? "Premium" : "Standard"}` })),
+      el("td", { "data-l": "Status" }, pill(st)),
+      el("td", { "data-l": "Licence" }, lifeCell(a, st)),
+      el("td", { "data-l": "AMC" }, amcCell(a)),
+      el("td", { class: "num", "data-l": "Users", text: unlimited(a.maxUsers) }),
+      el("td", { class: "num", "data-l": "Branches", text: unlimited(a.maxBranches) }),
+      el("td", { class: "mods-cell", "data-l": "Modules", text: modsText(a) }),
       el("td", { class: "row-actions" },
-        el("button", { type: "button", onclick: stop(() => openDrawer("amc", c)) }, "AMC"), " ",
+        el("button", { type: "button", onclick: stop(() => openDrawer("amc", c)) }, "AMC"),
         el("button", { type: "button", onclick: stop(() => openDrawer("change", c)) }, "Change")));
   }
-  $("search").addEventListener("input", render);
+  $("search").addEventListener("input", () => { page = 1; render(); });
 
-  /* ---------- customer page ---------- */
-  async function openDetail(c) {
-    const a = c.a, st = statusOf(a);
-    $("detTitle").textContent = a.licensee || "—";
-    $("detSub").replaceChildren(`Client ID ${c.code} · `, el("span", { class: `pill s-${st.key}`, text: st.label }));
-    const item = (k, v) => el("div", {}, el("dt", { text: k }), el("dd", {}, v || "—"));
-    const link = (href, text) => (text ? el("a", { href, text }) : null);
-    $("detBody").replaceChildren(
-      el("dl", { class: "det-grid" },
-        item("Licence", a.lifetime ? "Lifetime" : `Until ${fmt(a.expiresAt)}${st.left != null ? ` (${st.left >= 0 ? `${st.left} days left` : `${-st.left} days ago`})` : ""}`),
-        item("AMC", a.amcEnd ? `${a.amcStart ? fmt(a.amcStart) + " to " : "Until "}${fmt(a.amcEnd)} (${amcOf(a).left >= 0 ? `${amcOf(a).left} days left` : `ended ${-amcOf(a).left} days ago`})` : "No AMC"),
-        item("Edition", a.edition === "premium" ? "Premium" : "Standard"),
-        item("Users", a.maxUsers ? String(a.maxUsers) : "Unlimited"),
-        item("Branches", a.maxBranches ? String(a.maxBranches) : "Unlimited"),
-        item("Modules", modsText(a.modules)),
-        a.lifetime ? null : item("Grace days", String(a.graceDays ?? 7)),
-        a.trialId ? item("Demo ID", a.trialId) : null,
-        item("Contact", a.contact),
-        item("Mobile", link(`tel:${(a.phone || "").replace(/[^+0-9]/g, "")}`, a.phone)),
-        item("Email", link(`mailto:${a.email || ""}`, a.email)),
-        item("Customer since", fmt(a.createdAt || a.issued)),
-        item("PCs moved", a.previousInstallIds && a.previousInstallIds.length ? String(a.previousInstallIds.length) : "None"),
-        item("Private note", a.note)),
-      el("h3", { class: "det-h", text: "History" }),
-      el("ol", { class: "history", id: "detHist" }, el("li", { class: "t", text: "Loading…" })));
+  /* ---------- home ---------- */
+  function renderHome() {
+    const h = new Date(Date.now() + 4 * 3600e3).getUTCHours();
+    $("hello").textContent = `${h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"}, ${me()}.`;
+    renderInstall();
+    if (!loaded && !customers.length) {
+      $("kpis").replaceChildren(...Array.from({ length: 5 }, () => el("div", { class: "kpi skel" }, el("span", { class: "sk big" }), el("span", { class: "sk" }))));
+      $("attention").replaceChildren(el("li", { class: "skel" }, el("span", { class: "sk" })), el("li", { class: "skel" }, el("span", { class: "sk" })));
+      $("homeFeed").replaceChildren();
+      $("homeConv").replaceChildren(...skeletonRows(2, 5));
+      return;
+    }
+    const st = customers.map((c) => ({ c, s: statusOf(c.a), m: amcOf(c.a) }));
+    const live = st.filter((x) => ["active", "expiring", "grace"].includes(x.s.key)).length;
+    const onTrial = trials.filter((t) => trialState(t).key === "trial").length;
+    const waiting = requests.filter((r) => r.body).length;
+    const amcDue = st.filter((x) => x.m.key === "due").length;
+    const problems = st.filter((x) => ["problem", "expired", "grace", "expiring"].includes(x.s.key)).length;
+    const kpi = (v, l, sub, tone, href) => el("a", { class: `kpi t-${tone}`, href }, el("span", { class: "v", text: String(v) }), el("span", { class: "l", text: l }), sub ? el("span", { class: "s", text: sub }) : null);
+    $("kpis").replaceChildren(
+      kpi(live, "Active customers", `${customers.length} in total`, "blue", "#/customers"),
+      kpi(waiting, "Requests waiting", waiting ? "Review and approve" : "Nothing to review", waiting ? "warn" : "calm", "#/requests"),
+      kpi(onTrial, "Demos on trial", `${conversions().length} went live`, "blue", "#/demos"),
+      kpi(amcDue, `AMC due in ${AMC_DUE} days`, st.filter((x) => x.m.key === "expired").length ? `${st.filter((x) => x.m.key === "expired").length} expired` : "", amcDue ? "gold" : "calm", "#/customers?f=amcDue"),
+      kpi(problems, "Need attention", "Expiring, expired or a problem", problems ? "bad" : "calm", "#/customers?f=attention"));
+    // Needs attention: what to act on, most urgent first.
+    const items = [];
+    for (const r of requests.filter((x) => x.body).slice(0, 4)) items.push({ tone: "warn", t: `${KINDS[r.body.kind] || "Request"}: ${r.body.company || "—"}`, s: `Sent ${ago(r.body.sentAt || r.created)}`, act: () => reviewRequest(r), btn: "Review" });
+    for (const x of st.filter((y) => y.s.key === "problem")) items.push({ tone: "bad", t: `${x.c.a.licensee}: GitHub could not issue the key`, s: x.c.a.signError ? x.c.a.signError.message : "", act: () => openCustomer(x.c), btn: "Open" });
+    for (const x of st.filter((y) => y.s.key === "pending")) items.push({ tone: "calm", t: `${x.c.a.licensee}: signing the new key`, s: "Takes about a minute", act: () => openCustomer(x.c), btn: "Open" });
+    for (const x of st.filter((y) => ["expired", "grace", "expiring"].includes(y.s.key)).sort((p, q) => (p.s.left ?? 0) - (q.s.left ?? 0))) items.push({ tone: x.s.key === "expiring" ? "warn" : "bad", t: `${x.c.a.licensee}: ${x.s.label.toLowerCase()}`, s: x.s.left >= 0 ? `${x.s.left} days left` : `${-x.s.left} days ago`, act: () => openDrawer("renew", x.c), btn: "Renew" });
+    for (const x of st.filter((y) => y.m.key === "due").sort((p, q) => p.m.left - q.m.left)) items.push({ tone: "gold", t: `${x.c.a.licensee}: AMC ends ${fmt(x.c.a.amcEnd)}`, s: `${x.m.left} days left`, act: () => openDrawer("amc", x.c), btn: "Renew AMC" });
+    $("attention").replaceChildren(...(items.length ? items.slice(0, 8).map((i) => el("li", { class: `att t-${i.tone}` }, el("span", { class: "dot" }), el("div", {}, el("b", { text: i.t }), i.s ? el("span", { text: i.s }) : null), el("button", { type: "button", class: "mini", onclick: i.act }, i.btn))) : [el("li", { class: "all-good", text: "Everything is in order. Nothing needs you right now." })]));
+    $("homeFeed").replaceChildren(...feed().slice(0, 7).map(feedItem));
+    if (!feed().length) $("homeFeed").replaceChildren(el("li", { class: "muted", text: "Changes you make appear here, with who made them." }));
+    const conv = conversions().slice(0, 5);
+    $("homeConv").replaceChildren(...conv.map(convRow));
+    $("homeConvEmpty").hidden = conv.length > 0;
+  }
+  function convRow(x) {
+    return el("tr", { onclick: () => openCustomer(x.c) },
+      el("td", { class: "tid", "data-l": "Demo ID", text: x.demo }),
+      el("td", { "data-l": "Demo company", text: x.name || "—" }),
+      el("td", { class: "tid strong", "data-l": "Live Client ID", text: x.c.code }),
+      el("td", { "data-l": "Activated", text: fmt(x.at) }),
+      el("td", { "data-l": "Status" }, pill(statusOf(x.c.a))));
+  }
+
+  /* ---------- activity (every change to every licence) ---------- */
+  function feed() {
+    const out = [];
+    for (const c of customers) for (const h of c.a.history || []) out.push({ c, h });
+    return out.sort((x, y) => String(y.h.at).localeCompare(String(x.h.at)));
+  }
+  function feedItem({ c, h }) {
+    return el("li", { onclick: () => openCustomer(c) },
+      el("div", { class: "m" }, el("b", { text: h.action }), ` · ${c.a.licensee}`),
+      el("div", { class: "t", text: `${ago(h.at)} · ${h.by || "—"}` }));
+  }
+  const ACT_TABS = [["all", "All"], ["Activated", "Activations"], ["Updated", "Changes"], ["AMC updated", "AMC"], ["Renewed", "Renewals"], ["Modules changed", "Modules"], ["Suspended", "Suspend / resume"], ["Moved to a new PC", "PC moves"], ["Key issued", "Keys issued"]];
+  function renderActivity() {
+    const all = feed();
+    const of = (k) => (k === "all" ? all : k === "Suspended" ? all.filter((x) => x.h.action === "Suspended" || x.h.action === "Resumed") : all.filter((x) => x.h.action === k));
+    $("actTabs").replaceChildren(...ACT_TABS.filter(([k]) => k === "all" || of(k).length).map(([k, label]) => chip(label, of(k).length, actFilter === k, () => { actFilter = k; actPage = 1; renderActivity(); })));
+    const q = $("actSearch").value.trim().toLowerCase();
+    const shown = of(actFilter).filter(({ c, h }) => !q || [c.a.licensee, c.code, h.by, h.action, ...(h.changes || []).map((x) => `${x.label} ${x.from} ${x.to}`)].some((x) => String(x || "").toLowerCase().includes(q)));
+    actPage = Math.min(actPage, Math.max(1, Math.ceil(shown.length / PAGE)));
+    $("actList").replaceChildren(...shown.slice((actPage - 1) * PAGE, actPage * PAGE).map(({ c, h }) => historyEntry(h, c)));
+    $("actEmpty").hidden = shown.length > 0;
+    $("actEmpty").textContent = loaded ? (all.length ? "No changes match." : "No changes recorded yet. From now on every change is kept here with who made it, and the values before and after.") : "Loading…";
+    pager($("actPager"), shown.length, actPage, (p) => { actPage = p; renderActivity(); });
+  }
+  $("actSearch").addEventListener("input", () => { actPage = 1; renderActivity(); });
+  $("olderBox").addEventListener("toggle", async () => {
+    if (!$("olderBox").open || $("olderList").childElementCount) return;
+    $("olderList").replaceChildren(el("li", { class: "muted", text: "Loading…" }));
+    try {
+      const commits = (await gh(`/repos/${REPO}/commits?path=approvals&per_page=100`)) || [];
+      $("olderList").replaceChildren(...commits.map((x) => el("li", {}, el("div", { class: "m", text: x.commit.message.split("\n")[0].replace(/^Issue licence keys$/, "GitHub signed the licence keys") }), el("div", { class: "t", text: fmtTime(x.commit.author.date) }))));
+    } catch (err) { $("olderList").replaceChildren(el("li", { class: "m", text: err.message })); }
+  });
+  /** One change: what, who, when, and every value before and after. */
+  function historyEntry(h, c) {
+    const ch = h.changes || [];
+    return el("li", { class: `entry a-${(h.action || "").split(" ")[0].toLowerCase()}` },
+      el("span", { class: "node" }),
+      el("div", { class: "entry-body" },
+        el("div", { class: "entry-head" },
+          el("b", { text: h.action || "Change" }),
+          c ? el("a", { href: `#/customer/${encodeURIComponent(c.path)}`, text: `${c.a.licensee} · ${c.code}` }) : null,
+          el("span", { class: "when", title: fmtTime(h.at), text: `${fmtTime(h.at)} · ${h.by || "—"}` })),
+        h.request ? el("div", { class: "entry-note", text: `From request #${h.request}${h.requestKind ? ` (${KINDS[h.requestKind] || h.requestKind})` : ""}` }) : null,
+        h.reason ? el("div", { class: "entry-note", text: h.reason }) : null,
+        ch.length ? el("table", { class: "changes" }, el("thead", {}, el("tr", {}, el("th", { text: "Field" }), el("th", { text: "Before" }), el("th", { text: "After" }))),
+          el("tbody", {}, ...ch.map((x) => el("tr", {}, el("td", { text: x.label }), el("td", { class: "from", text: x.from }), el("td", { class: "to", text: x.to }))))) : null));
+  }
+
+  /* ---------- one customer: configuration, modules, history ---------- */
+  async function usageOf(c) {
+    const t = trialOf(c);
+    if (!t || !inboxOpen()) return null;
+    if (usageCache.has(t.number)) return usageCache.get(t.number);
+    let u = null;
+    try {
+      const cs = (await gh(`/repos/${INBOX_REPO}/issues/${t.number}/comments?per_page=100`)) || [];
+      const last = cs.map((x) => x.body || "").reverse().find((x) => /```typx-usage\n/.test(x));
+      const m = last ? /```typx-usage\n([\s\S]*?)\n```/.exec(last) : null;
+      if (m) u = await openSealed(JSON.parse(m[1]));
+    } catch { u = null; }
+    usageCache.set(t.number, u);
+    return u;
+  }
+  function renderCustomer() {
+    const box = $("viewCustomer");
+    const c = customerAt(current);
+    if (!c) {
+      box.replaceChildren(loaded ? el("div", { class: "card empty-card" }, el("p", { text: "This customer was not found. It may have been renamed." }), el("a", { href: "#/customers", text: "Back to customers" })) : el("div", { class: "card skel tall" }, el("span", { class: "sk big" }), el("span", { class: "sk" }), el("span", { class: "sk" })));
+      return;
+    }
+    const a = c.a, st = statusOf(a), m = amcOf(a);
+    const t = trialOf(c);
     const btn = (label, fn, cls = "ghost") => el("button", { type: "button", class: cls, onclick: fn }, label);
-    $("detActions").replaceChildren(
+    const total = a.amcStart && a.amcEnd ? Math.max(1, days(a.amcStart, a.amcEnd)) : 365;
+    // The licence card: who, which Client ID, the licence and the AMC at a glance.
+    const card = el("section", { class: "lic-card" },
+      el("div", { class: "lic-top" },
+        el("div", {}, el("div", { class: "lic-name", text: a.licensee || "—" }), el("div", { class: "lic-sub" }, `${a.edition === "premium" ? "Premium" : "Standard"} edition`, t || a.trialId ? ` · from demo ${(a.fromDemo && a.fromDemo.id) || a.trialId || demoIdOf(t)}` : "")),
+        pill(st)),
+      el("div", { class: "lic-id" }, el("span", { text: "Client ID" }), el("b", { text: c.code })),
+      el("div", { class: "lic-grid" },
+        el("div", {}, el("span", { text: "Licence" }), el("b", { text: a.lifetime ? "Lifetime" : `Until ${fmt(a.expiresAt)}` }), el("small", { text: a.lifetime ? "Never expires" : st.left == null ? "" : st.left >= 0 ? `${st.left} days left` : `${-st.left} days ago` })),
+        el("div", {}, el("span", { text: "AMC" }), el("b", { text: a.amcEnd ? `Until ${fmt(a.amcEnd)}` : "No AMC" }), a.amcEnd ? el("div", { class: "track light" }, bar(`a-${m.key}`, Math.max(0, Math.min(100, Math.round((Math.max(0, m.left) / total) * 100))))) : null, el("small", { text: m.key === "none" ? "Support and updates not covered" : m.left >= 0 ? `${m.left} days left` : `Ended ${-m.left} days ago` }))));
+    const actions = el("div", { class: "cust-actions" },
       btn("Update AMC", () => openDrawer("amc", c), "primary"),
       a.lifetime ? null : btn("Renew licence", () => openDrawer("renew", c)),
       btn("Change", () => openDrawer("change", c)),
       btn("Move to new PC", () => openDrawer("move", c)),
       btn("Copy key", () => copyKey(c)),
-      el("span", { class: "spacer" }),
-      a.suspended ? btn("Resume", () => setSuspended(c, false)) : btn("Suspend", () => setSuspended(c, true), "danger"));
-    $("scrim").hidden = false;
-    $("detail").hidden = false;
+      a.suspended ? btn("Resume", () => setSuspended(c, false)) : btn("Suspend", () => setSuspended(c, true), "ghost danger-text"));
+    const problem = st.key === "problem" ? el("div", { class: "issue fail" }, el("b", { text: "GitHub could not issue the key. " }), a.signError.message, " Fix it with Change, then save again.")
+      : st.key === "pending" ? el("div", { class: "issue" }, el("span", { class: "spinner" }), "GitHub is signing the new key. This page updates by itself.") : null;
+    // Current configuration: what is licensed and, when TypX Pro reports it, what is in use.
+    const fact = (label, value, sub, id) => el("div", { class: "fact", id }, el("span", { text: label }), el("b", {}, value), sub ? el("small", {}, sub) : null);
+    const usersFact = fact("Users", unlimited(a.maxUsers), "Active users: checking…", "fUsersFact");
+    const branchesFact = fact("Branches", unlimited(a.maxBranches), "Active branches: checking…", "fBranchesFact");
+    const off = offOf(a);
+    const config = el("section", { class: "card" },
+      el("div", { class: "card-head" }, el("h2", { text: "Current configuration" }), el("span", { class: "muted small", text: a.issued ? `Key ${a.issuedRevision ?? 1} issued ${fmt(a.issued)}` : "" })),
+      el("div", { class: "facts" },
+        usersFact, branchesFact,
+        fact("Modules", off.size ? `${modsText(a)} included` : "All modules", `${optional().length} optional modules in TypX Pro`),
+        fact("Edition", a.edition === "premium" ? "Premium" : "Standard"),
+        a.lifetime ? fact("Licence", "Lifetime") : fact("Grace days", String(a.graceDays ?? 7), "After the licence ends"),
+        fact("Customer since", fmt(a.createdAt || a.issued)),
+        fact("PC moves", a.previousInstallIds && a.previousInstallIds.length ? String(a.previousInstallIds.length) : "None", a.movedAt ? `Last moved ${fmt(a.movedAt)}` : null),
+        fact("TypX Pro version", "—", "Reported by the customer's TypX Pro", "fAppFact")));
+    // Modules: every module and submodule, switched on or off here.
+    const modOff = new Set(off);
+    const saveMods = el("button", { type: "button", class: "primary", hidden: true, onclick: () => saveModules(c, modOff, saveMods) }, "Save modules");
+    const modBox = el("div", { class: "mods wide" });
+    const mods = el("section", { class: "card" },
+      el("div", { class: "card-head" }, el("h2", { text: "Modules" }), el("div", { class: "head-actions" }, saveMods)),
+      el("p", { class: "muted small", text: "Switch off what this customer has not bought. Their TypX Pro hides it from the menu and closes its pages once the new key is published (about a minute)." }),
+      modBox);
+    modulePicker(modBox, modOff, () => { saveMods.hidden = [...modOff].sort().join() === [...off].sort().join(); });
+    const link = (href, text) => (text ? el("a", { href, text }) : "—");
+    const contact = el("section", { class: "card" },
+      el("div", { class: "card-head" }, el("h2", { text: "Contact" }), el("button", { type: "button", class: "ghost", onclick: () => openDrawer("change", c) }, "Edit")),
+      el("dl", { class: "det-grid" },
+        el("div", {}, el("dt", { text: "Contact person" }), el("dd", { text: a.contact || "—" })),
+        el("div", {}, el("dt", { text: "Mobile" }), el("dd", {}, link(`tel:${(a.phone || "").replace(/[^+0-9]/g, "")}`, a.phone))),
+        el("div", {}, el("dt", { text: "Email" }), el("dd", {}, link(`mailto:${a.email || ""}`, a.email))),
+        el("div", {}, el("dt", { text: "Private note" }), el("dd", { text: a.note || "—" }))));
+    const hist = (a.history || []).slice().reverse();
+    const older = el("details", { class: "older" }, el("summary", { text: hist.length ? "Earlier changes recorded by GitHub" : "Changes recorded by GitHub" }), el("ol", { class: "feed" }));
+    older.addEventListener("toggle", async () => {
+      const list = older.querySelector("ol");
+      if (!older.open || list.childElementCount) return;
+      list.replaceChildren(el("li", { class: "muted", text: "Loading…" }));
+      try {
+        const commits = (await gh(`/repos/${REPO}/commits?path=${encodeURIComponent(c.path)}&per_page=50`)) || [];
+        list.replaceChildren(...commits.map((x) => el("li", {}, el("div", { class: "m", text: x.commit.message.split("\n")[0].replace(/^Issue licence keys$/, "GitHub signed the licence") }), el("div", { class: "t", text: fmtTime(x.commit.author.date) }))));
+      } catch (err) { list.replaceChildren(el("li", { class: "m", text: err.message })); }
+    });
+    const history = el("section", { class: "card span2" },
+      el("div", { class: "card-head" }, el("h2", { text: "Change history" }), el("span", { class: "muted small", text: hist.length ? `${hist.length} change${hist.length > 1 ? "s" : ""}, newest first` : "" })),
+      hist.length ? el("ol", { class: "timeline" }, ...hist.map((h) => historyEntry(h, null))) : el("p", { class: "muted", text: "No changes recorded in the portal yet. From now on every change is kept here with who made it and the values before and after." }),
+      older);
+    box.replaceChildren(el("div", { class: "cust" }, el("div", { class: "cust-main" }, card, actions, problem), el("div", { class: "cust-grid" }, config, contact, mods, history)));
+    usageOf(c).then((u) => {
+      if (current !== c.path) return;
+      const set = (id, text) => { const n = document.querySelector(`#${id} small`); if (n) n.textContent = text; };
+      if (!u) { set("fUsersFact", t ? "Not reported yet" : "Not reported (no demo registration)"); set("fBranchesFact", ""); set("fAppFact", "Not reported yet"); return; }
+      const over = (n, max) => (max && n > max ? " (over the licence)" : "");
+      set("fUsersFact", `${u.users} active${over(u.users, a.maxUsers)} · ${ago(u.at)}`);
+      set("fBranchesFact", `${u.branches} active${over(u.branches, a.maxBranches)}`);
+      const v = document.querySelector("#fAppFact b"); if (v) v.textContent = u.app || "—";
+      set("fAppFact", `Reported ${ago(u.at)}`);
+    });
+  }
+  async function saveModules(c, off, btnEl) {
+    btnEl.disabled = true;
     try {
-      const commits = (await gh(`/repos/${REPO}/commits?path=${encodeURIComponent(c.path)}&per_page=30`)) || [];
-      $("detHist").replaceChildren(...commits.map((x) => el("li", {},
-        el("div", { class: "m", text: x.commit.message.split("\n")[0].replace(/^Issue licence keys$/, "GitHub signed the licence") }),
-        el("div", { class: "t", text: fmtTime(x.commit.author.date) }))));
-    } catch (err) { $("detHist").replaceChildren(el("li", { class: "m", text: err.message })); }
+      const fresh = await readFile(c.path);
+      const cur = JSON.parse(fresh.text);
+      const list = [...off].filter((k) => optional().some((i) => i.key === k)).sort();
+      const next = withHistory(cur, { ...cur, modules: legacyModules(off), modulesOff: list.length ? list : undefined, revision: (cur.revision ?? 1) + 1, changedAt: today() }, "Modules changed");
+      if (!next.modulesOff) delete next.modulesOff;
+      await writeFile(c.path, JSON.stringify(next, null, 2) + "\n", `Modules for ${cur.licensee} (${c.code}): ${list.length ? `${list.length} switched off` : "all on"}`, fresh.sha);
+      toast("Modules saved. GitHub is issuing the new key.");
+      await loadCustomers(true); renderView(); watchSigning();
+    } catch (err) { toast(err.message); btnEl.disabled = false; }
   }
   async function copyKey(c) {
     const k = await readFile(`site/keys/${await keyIdOf(c.installId)}.txt`).catch(() => null);
@@ -422,23 +806,22 @@
     toast("Licence key copied (for a customer without internet)");
   }
   async function setSuspended(c, on) {
-    if (!confirm(on ? `Suspend ${c.a.licensee}? Their TypX Pro turns read-only within about 5 minutes of the key being published.` : `Resume ${c.a.licensee}?`)) return;
+    const why = prompt(on ? `Suspend ${c.a.licensee}? Their TypX Pro turns read-only within a minute of the key being published.\n\nReason (kept in the history):` : `Resume ${c.a.licensee}?\n\nReason (kept in the history):`, "");
+    if (why === null) return;
     try {
       const fresh = await readFile(c.path);
       const cur = JSON.parse(fresh.text);
-      const next = { ...cur, revision: (cur.revision ?? 1) + 1, changedAt: today() };
-      if (on) next.suspended = true; else delete next.suspended;
+      const base = { ...cur, revision: (cur.revision ?? 1) + 1, changedAt: today() };
+      if (on) base.suspended = true; else delete base.suspended;
+      const next = withHistory(cur, base, on ? "Suspended" : "Resumed", why.trim() ? { reason: why.trim().slice(0, 300) } : {});
       await writeFile(c.path, JSON.stringify(next, null, 2) + "\n", `${on ? "Suspend" : "Resume"} ${cur.licensee} (${c.code})`, fresh.sha);
       toast(on ? "Suspended. GitHub is issuing the key." : "Resumed. GitHub is issuing the key.");
-      closeDrawers();
-      await loadCustomers(); render();
+      await loadCustomers(true); renderView(); watchSigning();
     } catch (err) { toast(err.message); }
   }
 
-  /* ---------- activate / renew / change / move ---------- */
-  $("mList").replaceChildren(...MODULES.map(([k, label]) => el("label", { class: "check" }, el("input", { type: "checkbox", value: k }), label)));
-  const modBoxes = () => [...$("mList").querySelectorAll("input")];
-  $("mAll").addEventListener("change", () => { for (const b of modBoxes()) { b.disabled = $("mAll").checked; if ($("mAll").checked) b.checked = true; } });
+  /* ---------- activate / review / renew / change / move / AMC ---------- */
+  let formOff = new Set();
   $("quick").addEventListener("click", (e) => {
     const m = Number(e.target.dataset && e.target.dataset.add);
     if (!m) return;
@@ -465,27 +848,59 @@
     $("reqInfo").textContent = $("fReq").value.trim() ? (r ? `Company code ${r.c}, requested ${fmt(r.t)}` : "This is not a valid request code.") : "";
   });
 
-  /** mode: new | renew | change | move | amc. req: an opened request or trial from the inbox (fills the form). */
+  /** The request (or demo) being reviewed: everything it asks for, before anything is approved. */
+  function reviewBlock(req, match) {
+    const b = req.body;
+    const r = parseRequest(b.request || "");
+    const kind = b.kind === "trial" ? "Demo company" : KINDS[b.kind] || KINDS.new;
+    const plus = b.kind === "upgrade" ? "+" : "";
+    const rows = [
+      ["Request", `${kind}${req.number ? ` · #${req.number}` : ""}`],
+      ["Sent", fmtTime(b.sentAt || req.created)],
+      ["Company", b.company || "—"],
+      ["Contact", b.contact || "—"], ["Mobile", b.mobile || "—"], ["Email", b.email || "—"],
+      b.kind === "trial" ? ["Demo", `${demoIdOf(req)}, ${fmt(b.trialStart)} to ${fmt(b.trialEnd)}`] : null,
+      b.kind === "move" ? ["Client ID", b.clientId || "—"] : null,
+      b.users ? ["Users asked", `${plus}${b.users}`] : null,
+      b.branches ? ["Branches asked", `${plus}${b.branches}`] : null,
+      Array.isArray(b.modules) && b.modules.length ? ["Modules asked", b.modules.map((k) => itemName(legacyMap()[k] || k)).join(", ")] : null,
+      r ? ["PC", `Company code ${r.c} · PC ${r.i.slice(0, 8)}`] : null,
+      b.app ? ["TypX Pro", b.app] : null,
+      match ? ["Customer", `${match.a.licensee} (${match.code})`] : null,
+    ].filter(Boolean);
+    return [
+      el("div", { class: "review-head" }, el("span", { class: `kind k-${b.kind || "new"}`, text: kind }), el("span", { class: "muted small", text: b.kind === "trial" ? "Check the details and change anything below before activating." : "Check the details, change anything below, then approve or reject." })),
+      el("dl", { class: "review-grid" }, ...rows.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { text: v })))),
+      b.note ? el("div", { class: "req-note", text: `Customer's note: ${b.note}` }) : null,
+      req.problem ? el("div", { class: "issue fail" }, el("b", { text: "The customer's TypX Pro could not activate: " }), req.problem) : null,
+    ];
+  }
+
+  /** mode: new | renew | change | move | amc. req: an opened request or demo from the inbox (fills the form). */
   function openDrawer(mode, c = null, req = null) {
-    $("detail").hidden = true;
     editing = { mode, c, req };
     $("formErr").textContent = "";
     $("issueBox").hidden = true;
     $("saveBtn").disabled = false;
     const name = c ? c.a.licensee : "";
-    $("drawerTitle").textContent = { new: "New activation", renew: `Renew ${name}`, change: `Change ${name}`, move: `Move ${name} to a new PC`, amc: `AMC for ${name}` }[mode];
-    $("saveBtn").textContent = { new: "Activate", renew: "Renew", change: "Save changes", move: "Move licence", amc: "Save AMC" }[mode];
+    const reviewing = !!(req && req.body && req.number);
+    $("drawerTitle").textContent = reviewing ? (req.body.kind === "trial" ? "Activate demo company" : "Review request") : { new: "New activation", renew: `Renew ${name}`, change: `Change ${name}`, move: `Move ${name} to a new PC`, amc: `AMC for ${name}` }[mode];
+    $("drawerSub").textContent = c ? `Client ID ${c.code}` : req && req.body ? req.body.company || "" : "";
+    $("saveBtn").textContent = reviewing && req.body.kind !== "trial" ? { new: "Approve and activate", renew: "Approve renewal", change: "Approve", move: "Approve move", amc: "Approve AMC" }[mode] : { new: "Activate", renew: "Renew", change: "Save changes", move: "Move licence", amc: "Save AMC" }[mode];
+    $("drawerReject").hidden = !(reviewing && req.body.kind !== "trial");
+    $("review").hidden = !(req && req.body);
+    if (req && req.body) $("review").replaceChildren(...reviewBlock(req, c).filter(Boolean));
     $("licFields").hidden = mode === "amc";
     $("detailsFields").hidden = mode === "amc";
     const needCode = mode === "new" || mode === "move";
-    $("reqWrap").hidden = !needCode;
+    $("reqWrap").hidden = !needCode || !!(req && req.body && req.body.request);
     $("reqFixed").hidden = !c;
     if (c) $("reqFixed").replaceChildren("Client ID ", el("b", { text: c.code }), mode === "move"
-      ? ". Paste the new PC's request code (or use the customer's request). The old PC switches to read-only when the new key is published."
-      : mode === "amc" ? ". Their TypX Pro shows the new AMC dates within about 5 minutes (at once when they open the Licence page)."
+      ? ". The old PC switches to read-only when the new key is published."
+      : mode === "amc" ? ". Their TypX Pro shows the new AMC dates within about a minute."
       : ". A new key is issued for the same PC; the customer does not need to send anything.");
-    $("fromRequest").hidden = !req;
-    if (req) $("fromRequest").replaceChildren(req.body.kind === "trial" ? `From the demo ${demoIdOf(req)}, installed ${fmt(req.body.trialStart)}. It moves to Customers as ${nextClientId(demoIdOf(req))} when you save.` : `From ${req.body.contact || req.body.company || "the customer"}'s request, ${fmtTime(req.created)}. It is marked approved when you save.`);
+    $("fromRequest").hidden = !(req && req.body && mode === "new");
+    if (req && req.body && mode === "new") $("fromRequest").replaceChildren(req.body.kind === "trial" ? "It becomes a customer as " : "It is saved as ", el("b", { text: nextClientId(req.body.kind === "trial" ? demoIdOf(req) : (trials.find((x) => x.installId === (parseRequest(req.body.request || "") || {}).i) ? demoIdOf(trials.find((x) => x.installId === (parseRequest(req.body.request || "") || {}).i)) : null)) }), req.body.kind === "trial" ? " (same number as its Demo ID). The demo is kept in the Demo list as Activated." : ". The request is marked approved.");
     // Most customers buy a lifetime licence with a yearly AMC: that is where a new one starts.
     const a = c ? c.a : { edition: "standard", graceDays: 7, maxUsers: 5, maxBranches: 1, modules: ["all"], lifetime: true, amcStart: today(), amcEnd: dayBefore(addMonths(today(), 12)) };
     const r = req ? req.body : null;
@@ -510,19 +925,25 @@
     const extra = (n, cur) => (r.kind === "upgrade" ? (cur ? cur + n : 0) : Math.max(n, mode === "new" ? 0 : cur || 0));
     $("fUsers").value = wants && r.users ? extra(r.users, a.maxUsers || 0) : a.maxUsers ?? 0;
     $("fBranches").value = wants && r.branches ? extra(r.branches, a.maxBranches || 0) : a.maxBranches ?? 0;
-    const mods = wants && r.modules ? r.modules : a.modules;
-    const all = allMods(mods);
-    $("mAll").checked = all;
-    for (const b of modBoxes()) { b.checked = all || mods.includes(b.value); b.disabled = all; }
+    formOff = offOf(a);
+    // Modules a request asks for are switched on.
+    if (wants && Array.isArray(r.modules)) for (const k of r.modules) formOff.delete(legacyMap()[k] || k);
+    modulePicker($("mList"), formOff, () => { $("modCount").textContent = formOff.size ? `${modsText({ modulesOff: [...formOff] })} included` : "all included"; });
     $("fNote").value = a.note || (r && r.note ? `Customer: ${r.note}`.slice(0, 200) : "");
     $("scrim").hidden = false;
     $("drawer").hidden = false;
-    (needCode && !$("fReq").value ? $("fReq") : mode === "amc" ? $("fAmcEnd") : $("fName")).focus();
+    $("drawer").querySelector(".drawer-body").scrollTop = 0;
+    if (!matchMedia("(pointer: coarse)").matches) (needCode && !$("fReq").value ? $("fReq") : mode === "amc" ? $("fAmcEnd") : $("fName")).focus();
   }
-  function closeDrawers() { for (const id of ["drawer", "history", "detail", "inbox", "scrim"]) $(id).hidden = true; editing = null; }
+  function closeDrawers() { for (const id of ["drawer", "inbox", "scrim"]) $(id).hidden = true; editing = null; }
   $("btnNew").addEventListener("click", () => openDrawer("new"));
-  for (const id of ["drawerClose", "drawerCancel", "histClose", "detClose", "inboxClose", "inboxCancel", "scrim"]) $(id).addEventListener("click", closeDrawers);
+  for (const id of ["drawerClose", "drawerCancel", "inboxClose", "inboxCancel", "scrim"]) $(id).addEventListener("click", closeDrawers);
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeDrawers(); $("menu").hidden = true; } });
+  $("drawerReject").addEventListener("click", async () => {
+    if (!editing || !editing.req) return;
+    const r = editing.req;
+    if (await rejectRequest(r)) closeDrawers();
+  });
 
   const slug = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "customer";
 
@@ -535,6 +956,7 @@
     const lifetime = $("fLifetime").checked;
     const exp = lifetime ? LIFETIME : $("fExp").value;
     const amcStart = $("fAmcStart").value, amcEnd = $("fAmcEnd").value;
+    const reqInfo = fromReq && fromReq.number && fromReq.body ? { request: fromReq.number, requestKind: fromReq.body.kind } : {};
     if (name.length < 2) return ($("formErr").textContent = "Type the customer's company name.");
     if (mode !== "amc" && !lifetime && (!/^\d{4}-\d{2}-\d{2}$/.test(exp) || exp <= today())) return ($("formErr").textContent = "Choose a date after today, or Lifetime.");
     if (amcStart && !amcEnd) return ($("formErr").textContent = "Choose the AMC end date.");
@@ -542,27 +964,29 @@
     if (mode === "amc") {
       const fresh = await readFile(c.path).catch(() => null);
       const cur = fresh ? JSON.parse(fresh.text) : c.a;
-      const next = { ...cur, amcStart: amcStart || undefined, amcEnd: amcEnd || undefined, revision: (cur.revision ?? 1) + 1, changedAt: today() };
+      let next = { ...cur, amcStart: amcStart || undefined, amcEnd: amcEnd || undefined, revision: (cur.revision ?? 1) + 1, changedAt: today() };
       for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
+      next = withHistory(cur, next, "AMC updated", reqInfo);
       $("saveBtn").disabled = true;
       try {
         await writeFile(c.path, JSON.stringify(next, null, 2) + "\n", `AMC ${cur.licensee} (${c.code}): ${amcEnd ? `${amcStart || "?"} to ${amcEnd}` : "removed"}`, fresh ? fresh.sha : c.sha);
         if (fromReq) await closeRequest(fromReq, "completed", "Approved (AMC).").catch(() => {});
         toast("AMC saved. GitHub is issuing the key.");
+        await loadCustomers(true); renderView(); watchSigning();
         await waitForKey(c.path, next.revision, c.installId);
-        await loadCustomers(); render();
       } catch (err) { $("formErr").textContent = err.message; $("saveBtn").disabled = false; }
       return;
     }
-    const modules = $("mAll").checked ? ["all"] : modBoxes().filter((b) => b.checked).map((b) => b.value);
+    const offList = [...formOff].filter((k) => optional().some((i) => i.key === k)).sort();
     const fields = {
-      licensee: name, edition: $("fEdition").value, expiresAt: exp, lifetime: lifetime || undefined, amcStart: amcStart || undefined, amcEnd: amcEnd || undefined, modules,
+      licensee: name, edition: $("fEdition").value, expiresAt: exp, lifetime: lifetime || undefined, amcStart: amcStart || undefined, amcEnd: amcEnd || undefined,
+      modules: legacyModules(formOff), modulesOff: offList.length ? offList : undefined,
       maxUsers: Math.max(0, parseInt($("fUsers").value, 10) || 0), maxBranches: Math.max(0, parseInt($("fBranches").value, 10) || 0),
       graceDays: Math.max(0, Math.min(60, parseInt($("fGrace").value, 10) || 0)),
       contact: $("fContact").value.trim() || undefined, phone: $("fPhone").value.trim() || undefined, email: $("fEmail").value.trim() || undefined,
       note: $("fNote").value.trim() || undefined,
     };
-    let path, sha, approval, message, installId, code;
+    let path, sha, approval, message, installId, code, before = null, action;
     if (mode === "new") {
       const req = parseRequest($("fReq").value);
       if (!req) return ($("formErr").textContent = "Paste the customer's activation request code.");
@@ -576,11 +1000,15 @@
       installId = req.i;
       path = `approvals/${slug(name)}-${code.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.json`;
       if (customers.some((x) => x.path === path)) path = path.replace(/\.json$/, `-${Date.now().toString(36)}.json`);
-      approval = { request: $("fReq").value.trim(), companyCode: code, ...(isTrialId(req.c) || demo ? { trialId: demo || req.c } : {}), ...fields, revision: 1, createdAt: today() };
+      // Where it came from: the demo it ran (kept so the Demo → Live link never depends on the demo list).
+      const fromDemo = trial && trial.body ? { id: demoIdOf(trial), company: trial.body.company || undefined, installed: trial.body.trialStart || undefined, issue: trial.number } : demo ? { id: demo } : undefined;
+      approval = { request: $("fReq").value.trim(), companyCode: code, ...(isTrialId(req.c) || demo ? { trialId: demo || req.c } : {}), ...(fromDemo ? { fromDemo } : {}), ...fields, revision: 1, createdAt: today() };
+      action = "Activated";
       message = `Activate ${name} (${code}) ${lifetime ? "for life" : `until ${exp}`}${amcEnd ? `, AMC until ${amcEnd}` : ""}`;
     } else {
       const fresh = await readFile(c.path).catch(() => null);
       const cur = fresh ? JSON.parse(fresh.text) : c.a;
+      before = cur;
       path = c.path; sha = fresh ? fresh.sha : c.sha; installId = c.installId; code = c.code;
       approval = { ...cur, ...fields, revision: (cur.revision ?? 1) + 1, changedAt: today() };
       if (mode === "move") {
@@ -593,46 +1021,41 @@
         approval.previousInstallIds = [...new Set([...(cur.previousInstallIds || []), c.installId].filter(Boolean))];
         approval.movedAt = today();
         installId = req.i;
+        action = "Moved to a new PC";
         message = `Move ${name} (${code}) to a new PC`;
       } else {
-        const diffs = [];
-        if (!!cur.lifetime !== lifetime) diffs.push(lifetime ? "lifetime" : `until ${exp}`);
-        else if (!lifetime && cur.expiresAt !== exp) diffs.push(`until ${exp}`);
-        if ((cur.amcEnd || "") !== amcEnd || (cur.amcStart || "") !== amcStart) diffs.push(amcEnd ? `AMC ${amcStart || "?"} to ${amcEnd}` : "AMC removed");
-        if ((cur.email || "") !== (fields.email || "") || (cur.phone || "") !== (fields.phone || "") || cur.licensee !== name) diffs.push("details");
-        if ((cur.maxUsers ?? 0) !== fields.maxUsers) diffs.push(`users ${cur.maxUsers || "∞"} → ${fields.maxUsers || "∞"}`);
-        if ((cur.maxBranches ?? 0) !== fields.maxBranches) diffs.push(`branches ${cur.maxBranches || "∞"} → ${fields.maxBranches || "∞"}`);
-        if (JSON.stringify(cur.modules) !== JSON.stringify(modules)) diffs.push("modules changed");
-        if (cur.edition !== fields.edition) diffs.push(`edition ${fields.edition}`);
-        message = `${mode === "renew" ? "Renew" : "Update"} ${name} (${code}): ${diffs.join(", ") || "details"}`;
+        const d = diff(cur, { ...approval, modulesOff: fields.modulesOff });
+        action = mode === "renew" ? "Renewed" : "Updated";
+        message = `${mode === "renew" ? "Renew" : "Update"} ${name} (${code}): ${d.map((x) => x.label.replace(/^Module: /, "")).slice(0, 6).join(", ") || "details"}`;
       }
     }
     for (const k of Object.keys(approval)) if (approval[k] === undefined) delete approval[k];
+    approval = withHistory(before, approval, action, reqInfo);
     $("saveBtn").disabled = true;
     try {
       await writeFile(path, JSON.stringify(approval, null, 2) + "\n", message, sha);
       if (fromReq) await closeRequest(fromReq, "completed", `Approved (${code}).`).catch(() => {});
-      // The demo this PC ran (if any) shows as Expired in the Demo list: it is a customer now.
-      if (mode === "new") for (const t of trials.filter((x) => x.installId === installId)) await closeRequest(t, "completed", `Activated as ${code}.`).catch(() => {});
+      // The demo this PC ran (if any) shows as Activated in the Demo list: it is a customer now.
+      if (mode === "new") for (const t of trials.filter((x) => x.open && x.installId === installId)) await closeRequest(t, "completed", `Activated as ${code}.`).catch(() => {});
       // Any other open request from the same PC (it asked from the trial and from Activate now) is answered too.
       if (mode === "new") for (const o of requests.filter((x) => x !== fromReq && x.body && (parseRequest(x.body.request || "") || {}).i === installId)) await closeRequest(o, "completed", `Approved (${code}).`).catch(() => {});
       toast(mode === "new" ? `Saved as ${code}. GitHub is signing the licence.` : "Saved. GitHub is issuing the new key.");
+      await loadCustomers(true); renderView(); watchSigning();
       await waitForKey(path, approval.revision, installId);
-      await loadCustomers(); render();
     } catch (err) {
       $("formErr").textContent = err.message;
       $("saveBtn").disabled = false;
     }
   });
 
-  /** Watches the approval until GitHub Actions has signed this revision, then shows the key. */
+  /** Watches the approval until GitHub Actions has signed this revision, then shows the key (and refreshes the lists). */
   async function waitForKey(path, revision, installId) {
     const box = $("issueBox");
     box.hidden = false;
     box.className = "issue";
     box.replaceChildren(el("span", { class: "spinner" }), "Signing on GitHub. This takes about a minute; you can close this panel.");
     for (let i = 0; i < 60; i++) {
-      await sleep(i === 0 ? 8000 : 4000);
+      await sleep(i === 0 ? 6000 : 4000);
       if (!secrets) return;
       const f = await readFile(path).catch(() => null);
       const a = f ? JSON.parse(f.text) : null;
@@ -641,6 +1064,7 @@
         box.className = "issue fail";
         box.replaceChildren(el("b", { text: "GitHub could not issue this licence. " }), a.signError.message, el("br"), "Fix it with Change, then save again.");
         $("saveBtn").disabled = false;
+        await loadCustomers(true); renderView();
         return;
       }
       if (a && a.issued && a.issuedRevision === revision) {
@@ -649,10 +1073,11 @@
         box.className = "issue done";
         box.replaceChildren(
           el("b", { text: "Done. " }),
-          `${a.licensee} (Client ID ${a.companyCode}) is licensed ${a.lifetime ? "for life" : `until ${fmt(a.expiresAt)}`}${a.amcEnd ? `, AMC until ${fmt(a.amcEnd)}` : ""}. Their TypX Pro updates by itself within about 5 minutes (within seconds while its Licence or request page is open).`,
+          `${a.licensee} (Client ID ${a.companyCode}) is licensed ${a.lifetime ? "for life" : `until ${fmt(a.expiresAt)}`}${a.amcEnd ? `, AMC until ${fmt(a.amcEnd)}` : ""}. Their TypX Pro updates by itself within about a minute.`,
           key ? el("div", { class: "key", text: key }) : null,
           key ? el("button", { type: "button", class: "ghost copy", onclick: async () => { await navigator.clipboard.writeText(key); toast("Licence key copied"); } }, "Copy key (for a customer without internet)") : null);
         $("saveBtn").disabled = false;
+        await loadCustomers(true); syncedAt = Date.now(); renderView();
         return;
       }
     }
@@ -678,8 +1103,8 @@
         list = list.concat(part);
         if (part.length < 100) break;
       }
-      // Opened issues are kept by number and update time, so the 20-second check stays light.
-      // Open issues, plus finished demo registrations (they stay in the Demo list as Expired). Removed ones are left out.
+      // Opened issues are kept by number and update time, so the 15-second check stays light.
+      // Open issues, plus finished demo registrations (they stay in the Demo list as Expired or Activated). Removed ones are left out.
       const keep = (i) => !i.pull_request && (i.state === "open" || (/^Trial installed/.test(i.title || "") && i.state_reason !== "not_planned"));
       const all = await Promise.all(list.filter(keep).map(async (i) => {
         const hit = opened.get(i.number);
@@ -687,7 +1112,7 @@
         const m = /```typx-request\n([\s\S]*?)\n```/.exec(i.body || "");
         // TypX Pro reopens a request and comments "Activation problem: …" when it cannot use the issued key.
         let problem = null;
-        if (i.comments) {
+        if (i.comments && i.state === "open") {
           const cs = await gh(`/repos/${INBOX_REPO}/issues/${i.number}/comments?per_page=100`).catch(() => null);
           const last = (cs || []).map((c) => c.body || "").reverse().find((x) => /^Activation problem: /.test(x));
           problem = last ? last.replace(/^Activation problem: /, "").slice(0, 300) : null;
@@ -701,7 +1126,7 @@
       }));
       requests = all.filter((r) => r.open && !(r.body && r.body.kind === "trial"));
       trials = all.filter((r) => r.body && r.body.kind === "trial");
-      // A demo whose PC is already a customer was activated: its registration is closed (it stays listed as Expired).
+      // A demo whose PC is already a customer was activated: its registration is closed (it stays listed as Activated).
       for (const t of trials.filter((x) => x.open && x.installId && customers.some((c) => c.installId === x.installId))) { t.open = false; closeRequest(t, "completed", "Activated.").catch(() => {}); }
     } catch (err) { $("reqErr").textContent = err.message; requests = []; }
   }
@@ -711,34 +1136,49 @@
     if (b.kind === "move") return customers.find((c) => c.code.toUpperCase() === String(b.clientId || "").toUpperCase()) || null;
     return customers.find((c) => req && c.installId === req.i) || null;
   }
-  function renderRequests() {
+  function renderCounts() {
     const n = requests.filter((r) => r.body).length;
-    $("reqCount").hidden = !n;
-    $("reqCount").textContent = String(n);
+    for (const id of ["reqCount", "reqBadge"]) { $(id).hidden = !n; $(id).textContent = String(n); }
+    const active = trials.filter((t) => trialState(t).key === "trial").length;
+    $("trialCount").hidden = !active; $("trialCount").textContent = String(active);
+    $("trialDot").hidden = !active;
+    document.title = n ? `(${n}) TypX Pro Licence Portal` : "TypX Pro Licence Portal";
+  }
+  function renderRequests() {
     const open = inboxOpen();
     const soon = open && inboxCfg.exp && days(today(), inboxCfg.exp) <= 30;
     $("inboxNotice").hidden = open && !soon;
     $("inboxNotice").replaceChildren(
       !open ? "The request inbox is not open yet, so customers cannot send requests." : `The inbox access key expires on ${fmt(inboxCfg.exp)}. Make a new one so requests keep arriving.`,
       el("button", { type: "button", class: "ghost", onclick: openInbox }, !open ? "Open the inbox" : "Replace the key"));
+    if (!loaded) { $("reqList").replaceChildren(...Array.from({ length: 3 }, () => el("article", { class: "req skel" }, el("span", { class: "sk big" }), el("span", { class: "sk" })))); $("reqEmpty").hidden = true; return; }
     $("reqList").replaceChildren(...requests.map(reqCard));
     $("reqEmpty").hidden = requests.length > 0 || !open;
-    $("reqEmpty").textContent = "No requests waiting. When a customer clicks Activate now in TypX Pro, it appears here.";
-    renderTrials();
-    if (view === "customers") render();
+    $("reqEmpty").textContent = "No requests waiting. When a customer clicks Activate now in TypX Pro, it appears here for you to review.";
+  }
+  /** What a request's Review button opens: the matching form, filled in, with the request's details on top. */
+  function reviewRequest(r) {
+    const b = r.body;
+    if (!b) return;
+    const match = matchOf(b);
+    const kind = KINDS[b.kind] ? b.kind : "new";
+    if (kind === "move") return match ? openDrawer("move", match, r) : toast(`No customer has Client ID ${b.clientId}. Check it with the customer, or Reject.`);
+    if (!match) return openDrawer("new", null, r);
+    const amc = kind === "renew" && (match.a.lifetime || match.a.amcEnd);
+    openDrawer(amc ? "amc" : kind === "renew" ? "renew" : "change", match, r);
   }
 
   /* ---------- demo companies (TypX Pro registers each demo installation by itself) ---------- */
-  /** On trial, or Expired: the trial ended, or the PC went live (then its Live Client ID is shown). */
+  /** On trial, Expired (the trial ended), or Activated (the PC went live; its Live Client ID is shown). */
   function trialState(t) {
     // Live already: the same PC is a customer now, or its Demo number went live as TXP:<same number>.
     const n = demoNum(demoIdOf(t));
-    const live = customers.find((c) => (t.installId && c.installId === t.installId) || (n && c.code.toUpperCase() === `TXP:${n}`)) || null;
-    if (live) return { key: "expired", label: "Expired", left: null, live };
+    const live = customers.find((c) => (t.installId && c.installId === t.installId) || (n && c.code.toUpperCase() === `TXP:${n}`) || (c.a.fromDemo && c.a.fromDemo.issue === t.number)) || null;
+    if (live) return { key: "converted", label: "Activated", left: null, live };
     const left = t.body.trialEnd ? days(today(), t.body.trialEnd) : null;
     return left != null && left < 0 ? { key: "expired", label: "Expired", left } : { key: "trial", label: "On trial", left };
   }
-  const TRIAL_TABS = [["active", "On trial"], ["ending", "Ending in 7 days"], ["expired", "Expired"], ["all", "All"]];
+  const TRIAL_TABS = [["active", "On trial"], ["ending", "Ending in 7 days"], ["expired", "Expired"], ["converted", "Activated (went live)"], ["all", "All"]];
   function renderTrials() {
     const is = {
       all: () => true,
@@ -746,20 +1186,40 @@
       ending: (t) => { const s = trialState(t); return s.key === "trial" && s.left != null && s.left <= 7; },
       expired: (t) => trialState(t).key === "expired",
     };
-    const counts = Object.fromEntries(TRIAL_TABS.map(([k]) => [k, trials.filter(is[k]).length]));
-    $("trialCount").hidden = !counts.active;
-    $("trialCount").textContent = String(counts.active);
-    $("trialTabs").replaceChildren(...TRIAL_TABS.map(([k, label]) =>
-      el("button", { type: "button", role: "tab", "aria-selected": String(trialFilter === k), onclick: () => { trialFilter = k; renderTrials(); } }, label, el("span", { class: "n", text: String(counts[k]) }))));
+    const conv = conversions();
+    const counts = Object.fromEntries(TRIAL_TABS.map(([k]) => [k, k === "converted" ? conv.length : trials.filter(is[k]).length]));
+    if (!TRIAL_TABS.some(([k]) => k === trialFilter)) trialFilter = "active";
+    $("trialTabs").replaceChildren(...TRIAL_TABS.map(([k, label]) => chip(label, counts[k], trialFilter === k, () => { trialFilter = k; trialPage = 1; history.replaceState(null, "", `#/demos?tab=${k}`); renderTrials(); })));
     const q = $("trialSearch").value.trim().toLowerCase();
+    if (!loaded) { $("trialRows").replaceChildren(...skeletonRows(5, 6)); $("trialEmpty").hidden = true; return; }
+    if (trialFilter === "converted") {
+      // The Demo → Live list: original Demo ID, demo company name, Live Client ID, activation date, current status.
+      $("trialHead").replaceChildren(el("tr", {}, el("th", { text: "Demo ID" }), el("th", { text: "Demo company" }), el("th", { text: "Live Client ID" }), el("th", { text: "Demo installed" }), el("th", { text: "Activated" }), el("th", { text: "Status" })));
+      const shown = conv.filter((x) => !q || [x.demo, x.name, x.c.code, x.c.a.licensee].some((v) => (v || "").toLowerCase().includes(q)));
+      trialPage = Math.min(trialPage, Math.max(1, Math.ceil(shown.length / PAGE)));
+      $("trialRows").replaceChildren(...shown.slice((trialPage - 1) * PAGE, trialPage * PAGE).map((x) => el("tr", { onclick: () => openCustomer(x.c) },
+        el("td", { class: "tid", "data-l": "Demo ID", text: x.demo }),
+        el("td", { "data-l": "Demo company" }, el("b", { text: x.name || "—" }), x.name !== x.c.a.licensee ? el("span", { class: "code", text: `Now ${x.c.a.licensee}` }) : null),
+        el("td", { class: "tid strong", "data-l": "Live Client ID", text: x.c.code }),
+        el("td", { "data-l": "Demo installed", text: fmt(x.installed) }),
+        el("td", { "data-l": "Activated", text: fmt(x.at) }),
+        el("td", { "data-l": "Status" }, pill(statusOf(x.c.a))))));
+      $("trialEmpty").hidden = shown.length > 0;
+      $("trialEmpty").textContent = conv.length ? "No conversions match." : "No demo company has gone live yet.";
+      pager($("trialPager"), shown.length, trialPage, (p) => { trialPage = p; renderTrials(); });
+      return;
+    }
+    $("trialHead").replaceChildren(el("tr", {}, el("th", { text: "Company" }), el("th", { text: "Demo ID" }), el("th", { text: "Contact" }), el("th", { text: "Installed" }), el("th", { class: "life-col", text: "Trial" }), el("th")));
     const order = (t) => (trialState(t).key === "trial" ? "0" : "1") + (t.body.trialEnd || "");
     const shown = trials
       .filter(is[trialFilter])
-      .filter((t) => !q || [t.body.company, demoIdOf(t), t.body.email, t.body.mobile].some((x) => (x || "").toLowerCase().includes(q)))
+      .filter((t) => !q || [t.body.company, demoIdOf(t), t.body.email, t.body.mobile, trialState(t).live && trialState(t).live.code].some((x) => (x || "").toLowerCase().includes(q)))
       .sort((x, y) => order(x).localeCompare(order(y)));
-    $("trialRows").replaceChildren(...shown.map(trialRow));
+    trialPage = Math.min(trialPage, Math.max(1, Math.ceil(shown.length / PAGE)));
+    $("trialRows").replaceChildren(...shown.slice((trialPage - 1) * PAGE, trialPage * PAGE).map(trialRow));
     $("trialEmpty").hidden = shown.length > 0;
     $("trialEmpty").textContent = trials.length ? "No demo companies match." : inboxOpen() ? "No demo companies yet. Each new TypX Pro installation appears here by itself." : "Open the request inbox (Account, then Request inbox) so demo installations can register here.";
+    pager($("trialPager"), shown.length, trialPage, (p) => { trialPage = p; renderTrials(); });
   }
   function trialRow(t) {
     const b = t.body, s = trialState(t);
@@ -767,84 +1227,79 @@
     const pct = s.left == null ? 0 : Math.max(0, Math.min(100, Math.round((Math.max(0, s.left) / total) * 100)));
     const leftText = s.live ? `Live as ${s.live.code}` : s.left == null ? "" : s.left >= 0 ? `${s.left} days left` : `ended ${-s.left} days ago`;
     const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
-    return el("tr", { class: s.key === "expired" ? "muted-row" : "", onclick: () => (s.live ? openDetail(s.live) : openDrawer("new", null, t)) },
-      el("td", { class: "who" }, el("b", { text: b.company || "—" }), el("span", { class: `pill s-${s.key === "trial" ? "trial" : "ended"}`, text: s.label })),
-      el("td", { class: "tid", text: demoIdOf(t) }),
-      el("td", { class: "contact" },
+    const tone = s.key === "trial" ? "trial" : s.key === "converted" ? "active" : "ended";
+    return el("tr", { class: s.key === "expired" ? "muted-row" : "", onclick: () => (s.live ? openCustomer(s.live) : openDrawer("new", null, t)) },
+      el("td", { class: "who", "data-l": "Company" }, el("b", { text: b.company || "—" }), el("span", { class: `pill s-${tone}`, text: s.label })),
+      el("td", { class: "tid", "data-l": "Demo ID", text: demoIdOf(t) }),
+      el("td", { class: "contact", "data-l": "Contact" },
         b.email ? el("a", { href: `mailto:${b.email}`, text: b.email, onclick: (e) => e.stopPropagation() }) : null,
         b.mobile ? el("a", { href: `tel:${b.mobile.replace(/[^+0-9]/g, "")}`, text: b.mobile, onclick: (e) => e.stopPropagation() }) : null,
         !b.email && !b.mobile ? "—" : null),
-      el("td", { class: "dated", text: fmt(b.trialStart) }),
-      el("td", {}, el("div", { class: "life" },
+      el("td", { class: "dated", "data-l": "Installed", text: fmt(b.trialStart) }),
+      el("td", { "data-l": "Trial" }, el("div", { class: "life" },
         el("div", { class: "life-top" }, el("span", { class: "d", text: `Until ${fmt(b.trialEnd)}` }), el("span", { class: "left", text: leftText })),
-        el("div", { class: "track" }, bar(`s-${s.key === "trial" ? "trial" : "ended"}`, pct)))),
+        el("div", { class: "track" }, bar(`s-${tone}`, s.live ? 100 : pct)))),
       el("td", { class: "row-actions" },
         s.live
-          ? el("button", { type: "button", onclick: stop(() => openDetail(s.live)) }, "Open customer")
-          : [el("button", { type: "button", onclick: stop(() => rejectRequest(t, true)) }, "Remove"), " ",
+          ? el("button", { type: "button", onclick: stop(() => openCustomer(s.live)) }, "Open customer")
+          : [el("button", { type: "button", onclick: stop(() => rejectRequest(t, true)) }, "Remove"),
              el("button", { type: "button", class: "go", onclick: stop(() => openDrawer("new", null, t)) }, "Activate")]));
   }
-  $("trialSearch").addEventListener("input", renderTrials);
+  $("trialSearch").addEventListener("input", () => { trialPage = 1; renderTrials(); });
 
   function reqCard(r) {
     if (!r.body) return el("article", { class: "req" }, el("div", {}, el("b", { text: `Request #${r.number}` }), el("div", { class: "req-meta", text: "This request cannot be opened (sent before the inbox was set up again, or not from TypX Pro)." })),
-      el("div", { class: "req-side" }, el("span", { class: "when", text: fmtTime(r.created) }), el("div", { class: "btns" }, el("button", { type: "button", class: "danger", onclick: () => rejectRequest(r, true) }, "Remove"))));
+      el("div", { class: "req-side" }, el("span", { class: "when", text: fmtTime(r.created) }), el("div", { class: "btns" }, el("button", { type: "button", class: "ghost danger-text", onclick: () => rejectRequest(r, true) }, "Remove"))));
     const b = r.body;
     const match = matchOf(b);
     const kind = KINDS[b.kind] ? b.kind : "new";
     const plus = b.kind === "upgrade" ? "+" : "";
-    const wants = [b.users ? `${plus}${b.users} users` : null, b.branches ? `${plus}${b.branches} branch${b.branches > 1 ? "es" : ""}` : null, Array.isArray(b.modules) && b.modules.length ? modsText(allMods(b.modules) ? ["all"] : b.modules) : null].filter(Boolean);
+    const wants = [b.users ? `${plus}${b.users} users` : null, b.branches ? `${plus}${b.branches} branch${b.branches > 1 ? "es" : ""}` : null, Array.isArray(b.modules) && b.modules.length ? b.modules.map((k) => itemName(legacyMap()[k] || k)).join(", ") : null].filter(Boolean);
     if (!wants.length && (b.kind === "new" || !b.kind)) wants.push("Choose the package when activating");
-    let primary = "Activate", act = () => openDrawer("new", null, r);
-    if (kind === "move") { primary = "Move licence"; act = match ? () => openDrawer("move", match, r) : () => toast(`No customer has Client ID ${b.clientId}. Check it with the customer, or Reject.`); }
-    else if (match) {
-      const amc = kind === "renew" && (match.a.lifetime || match.a.amcEnd);
-      primary = amc ? "Renew AMC" : kind === "renew" ? "Renew" : kind === "upgrade" ? "Upgrade" : "Change";
-      act = () => openDrawer(amc ? "amc" : kind === "renew" ? "renew" : "change", match, r);
-    }
     const matchLine = kind === "move"
       ? (match ? el("div", { class: "req-match" }, "Customer ", el("b", { text: `${match.a.licensee} (${match.code})` }), ". The old PC stops when you move the licence.") : el("div", { class: "req-match", text: `No customer with Client ID ${b.clientId || "—"}.` }))
       : match ? el("div", { class: "req-match" }, "Existing customer ", el("b", { text: `${match.a.licensee} (${match.code})` }), `, ${match.a.lifetime ? "lifetime licence" : `licensed until ${fmt(match.a.expiresAt)}`}${match.a.amcEnd ? `, AMC until ${fmt(match.a.amcEnd)}` : ""}.`) : null;
     return el("article", { class: "req" },
-      el("div", {},
-        el("div", { class: "req-head" }, el("span", { class: `kind k-${kind}`, text: KINDS[kind] }), el("b", { text: b.company || "—" }), kind === "move" && b.clientId ? el("span", { class: "chip code", text: b.clientId }) : null),
+      el("div", { class: "req-main" },
+        el("div", { class: "req-head" }, el("span", { class: `kind k-${kind}`, text: KINDS[kind] }), el("b", { text: b.company || "—" }), kind === "move" && b.clientId ? el("span", { class: "chip-code", text: b.clientId }) : null),
         el("div", { class: "req-meta" },
           b.contact ? el("span", { text: b.contact }) : null,
           b.mobile ? el("a", { href: `tel:${b.mobile.replace(/[^+0-9]/g, "")}`, text: b.mobile }) : null,
           b.email ? el("a", { href: `mailto:${b.email}`, text: b.email }) : null),
-        el("div", { class: "req-wants" }, ...wants.map((w) => el("span", { class: "chip", text: w }))),
+        el("div", { class: "req-wants" }, ...wants.map((w) => el("span", { class: "tag", text: w }))),
         b.note ? el("div", { class: "req-note", text: b.note }) : null,
         r.problem ? el("div", { class: "issue fail" }, el("b", { text: "The customer's TypX Pro could not activate: " }), r.problem) : null,
         matchLine),
       el("div", { class: "req-side" },
-        el("span", { class: "when", text: fmtTime(b.sentAt || r.created) }),
+        el("span", { class: "when", title: fmtTime(b.sentAt || r.created), text: ago(b.sentAt || r.created) }),
         el("div", { class: "btns" },
-          el("button", { type: "button", class: "danger", onclick: () => rejectRequest(r) }, "Reject"),
-          el("button", { type: "button", class: "primary", onclick: act }, primary))));
+          el("button", { type: "button", class: "ghost danger-text", onclick: () => rejectRequest(r) }, "Reject"),
+          el("button", { type: "button", class: "primary", onclick: () => reviewRequest(r) }, "Review"))));
   }
   async function closeRequest(r, reason, comment) {
     if (comment) await gh(`/repos/${INBOX_REPO}/issues/${r.number}/comments`, { method: "POST", body: JSON.stringify({ body: comment }) });
     await gh(`/repos/${INBOX_REPO}/issues/${r.number}`, { method: "PATCH", body: JSON.stringify({ state: "closed", state_reason: reason }) });
     requests = requests.filter((x) => x.number !== r.number);
-    trials = trials.filter((x) => x.number !== r.number);
-    renderRequests();
+    if (reason === "not_planned") trials = trials.filter((x) => x.number !== r.number);
+    else for (const t of trials.filter((x) => x.number === r.number)) t.open = false;
+    renderView();
   }
   async function rejectRequest(r, silent = false) {
     let why = "";
     if (!silent) {
       why = prompt("Reject this request? Optional reason shown to the customer:", "");
-      if (why === null) return;
-    }
+      if (why === null) return false;
+    } else if (!confirm("Remove this from the list?")) return false;
     try {
       await closeRequest(r, "not_planned", silent ? null : `Rejected: ${why.trim().slice(0, 300)}`);
       toast(silent ? "Removed" : "Rejected. The customer sees it in TypX Pro.");
-    } catch (err) { toast(err.message); }
+      return true;
+    } catch (err) { toast(err.message); return false; }
   }
-  $("btnReqRefresh").addEventListener("click", async () => { await loadCustomers(); render(); await loadRequests(); renderRequests(); toast("Requests refreshed"); });
   // Shortcuts: / searches the current list, N starts a new activation.
   document.addEventListener("keydown", (e) => {
-    if (!secrets || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) || !$("drawer").hidden || !$("detail").hidden) return;
-    if (e.key === "/") { e.preventDefault(); (view === "trials" ? $("trialSearch") : $("search")).focus(); }
+    if (!secrets || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) || !$("drawer").hidden) return;
+    if (e.key === "/") { e.preventDefault(); ({ demos: $("trialSearch"), activity: $("actSearch") }[view] || (go("#/customers"), $("search"))).focus(); }
     else if (e.key === "n" || e.key === "N") { e.preventDefault(); openDrawer("new"); }
   });
 
@@ -879,7 +1334,7 @@
       $("inboxToken").value = "";
       await loadInboxCfg();
       closeDrawers();
-      renderRequests();
+      renderView();
       toast("The inbox is open. Customers can send requests in about a minute.");
     } catch (err) {
       $("inboxErr").textContent = err.message;
@@ -888,24 +1343,20 @@
     }
   });
 
-  /* ---------- history ---------- */
-  $("btnHistory").addEventListener("click", async () => {
-    $("scrim").hidden = false;
-    $("history").hidden = false;
-    $("histList").replaceChildren(el("li", { class: "t", text: "Loading…" }));
-    try {
-      const commits = (await gh(`/repos/${REPO}/commits?path=approvals&per_page=50`)) || [];
-      $("histList").replaceChildren(...commits.map((c) => el("li", {},
-        el("div", { class: "m", text: c.commit.message.split("\n")[0].replace(/^Issue licence keys$/, "GitHub signed the licence keys") }),
-        el("div", { class: "t", text: fmtTime(c.commit.author.date) }))));
-    } catch (err) {
-      $("histList").replaceChildren(el("li", { class: "m", text: err.message }));
-    }
-  });
-
   /* ---------- account menu ---------- */
+  function renderMe() {
+    $("menuName").textContent = me();
+    $("avatarText").textContent = me().trim().charAt(0).toUpperCase() || "T";
+  }
   $("btnMenu").addEventListener("click", () => { const m = $("menu"); m.hidden = !m.hidden; $("btnMenu").setAttribute("aria-expanded", String(!m.hidden)); });
-  document.addEventListener("click", (e) => { if (!e.target.closest(".bar-actions")) $("menu").hidden = true; });
+  document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap")) $("menu").hidden = true; });
+  $("btnName").addEventListener("click", () => {
+    $("menu").hidden = true;
+    const n = prompt("Your name (on this device). Every change you make is recorded under it:", me());
+    if (n === null) return;
+    if (n.trim()) localStorage.setItem("typx-portal-name", n.trim().slice(0, 60)); else localStorage.removeItem("typx-portal-name");
+    renderMe(); renderView();
+  });
   $("btnLock").addEventListener("click", () => lock());
   $("btnForget").addEventListener("click", async () => {
     if (!confirm("Remove the stored access keys from the portal? Nobody can sign in until it is set up again. Also delete the key on GitHub (Settings → Developer settings → Personal access tokens).")) return;
@@ -929,6 +1380,30 @@
       toast("Portal password changed. It works in every browser in about a minute.");
     } catch (err) { toast(err.message); }
   });
+
+  /* ---------- install as an app (home screen) ---------- */
+  let installPrompt = null;
+  const standalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e; renderInstall(); });
+  window.addEventListener("appinstalled", () => { installPrompt = null; toast("Installed. Open TypX Licence from your home screen."); renderInstall(); });
+  async function install() {
+    $("menu").hidden = true;
+    if (installPrompt) { installPrompt.prompt(); await installPrompt.userChoice.catch(() => null); installPrompt = null; renderInstall(); return; }
+    if (isIos()) toast("In Safari, tap Share, then Add to Home Screen.");
+  }
+  function renderInstall() {
+    const can = !standalone() && (!!installPrompt || isIos());
+    $("btnInstall").hidden = $("btnInstallMenu").hidden = !can;
+    const card = $("installCard");
+    card.hidden = !can || localStorage.getItem("typx-portal-install-hidden") === "1";
+    if (!card.hidden) card.replaceChildren(...[
+      el("div", { class: "ic-text" }, el("b", { text: "Use the portal as an app" }), el("span", { text: installPrompt ? "Install it on this device: it opens full screen from your home screen or Start menu." : "In Safari, tap Share, then Add to Home Screen. It then opens full screen like an app." })),
+      installPrompt ? el("button", { type: "button", class: "primary", onclick: install }, "Install") : null,
+      el("button", { type: "button", class: "icon-btn", "aria-label": "Hide", onclick: () => { localStorage.setItem("typx-portal-install-hidden", "1"); renderInstall(); } }, svg("x"))].filter(Boolean));
+  }
+  $("btnInstall").addEventListener("click", install);
+  $("btnInstallMenu").addEventListener("click", install);
 
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
   start();
