@@ -305,7 +305,7 @@
   /** One icon per kind of change, used in every history list. */
   const ACT_ICON = { Activated: "check", Updated: "edit", Renewed: "renew", "AMC updated": "shield", "Modules changed": "grid", Suspended: "pause", Resumed: "play", "Moved to a new PC": "swap", "Key issued": "key" };
   const actIcon = (action) => ACT_ICON[action] || "edit";
-  const ic = (name, cls = "ic") => el("span", { class: cls, "aria-hidden": "true" }, svg(name));
+  const ic = (name, cls = "") => el("span", { class: `ic ${cls}`.trim(), "aria-hidden": "true" }, svg(name));
   /**
    * Client IDs. A demo (trial) company is "Demo:100042" (100000 + its registration number here, so unique); when it
    * goes live it becomes "TXP:100042", the same number. Offline demos carry "Demo:5xxxxx" until they register.
@@ -984,6 +984,7 @@
     grip.addEventListener("touchend", () => { if (y0 == null) return; y0 = null; s.style.transition = ""; if (dy > 110) closeDrawers(); else s.style.transform = ""; });
   }
   $("btnNew").addEventListener("click", () => openDrawer("new"));
+  $("launchNew").addEventListener("click", () => openDrawer("new"));
   for (const id of ["drawerClose", "drawerCancel", "inboxClose", "inboxCancel", "scrim"]) $(id).addEventListener("click", () => closeDrawers());
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeDrawers(); $("menu").hidden = true; } });
   $("drawerReject").addEventListener("click", async () => {

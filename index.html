@@ -139,6 +139,20 @@
       <section class="view" id="viewHome" hidden>
         <p class="hello" id="hello"></p>
         <div class="install-card" id="installCard" hidden></div>
+        <section class="launcher" aria-label="Quick actions">
+          <div class="launch-hero">
+            <span class="ic launch-hero-ic" aria-hidden="true"><svg><use href="#i-key"/></svg></span>
+            <div class="launch-text"><h2>Activate a customer</h2><p>Paste a request code or pick a request; GitHub signs the key and their TypX Pro activates by itself.</p></div>
+            <button type="button" class="primary" id="launchNew"><svg><use href="#i-plus"/></svg>New activation</button>
+          </div>
+          <nav class="launch-grid" aria-label="Go to">
+            <a href="#/requests" class="tile"><span class="ic tile-ic t-warn" aria-hidden="true"><svg><use href="#i-inbox"/></svg></span><span class="tile-text"><b>Review requests</b><small>Approve or reject</small></span></a>
+            <a href="#/customers" class="tile"><span class="ic tile-ic t-blue" aria-hidden="true"><svg><use href="#i-users"/></svg></span><span class="tile-text"><b>Customers</b><small>Licences and AMC</small></span></a>
+            <a href="#/demos" class="tile"><span class="ic tile-ic t-teal" aria-hidden="true"><svg><use href="#i-demo"/></svg></span><span class="tile-text"><b>Demo companies</b><small>Trials to activate</small></span></a>
+            <a href="#/customers?f=amcDue" class="tile"><span class="ic tile-ic t-gold" aria-hidden="true"><svg><use href="#i-shield"/></svg></span><span class="tile-text"><b>AMC renewals</b><small>Due in 30 days</small></span></a>
+            <a href="#/activity" class="tile"><span class="ic tile-ic t-calm" aria-hidden="true"><svg><use href="#i-clock"/></svg></span><span class="tile-text"><b>Activity</b><small>Every change</small></span></a>
+          </nav>
+        </section>
         <div class="kpis" id="kpis"></div>
         <div class="home-grid">
           <section class="card">
