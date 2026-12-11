@@ -302,6 +302,10 @@
     return { key: left < 0 ? "expired" : left <= AMC_DUE ? "due" : "active", left };
   }
   const pill = (st) => el("span", { class: `pill s-${st.key}`, text: st.label });
+  /** One icon per kind of change, used in every history list. */
+  const ACT_ICON = { Activated: "check", Updated: "edit", Renewed: "renew", "AMC updated": "shield", "Modules changed": "grid", Suspended: "pause", Resumed: "play", "Moved to a new PC": "swap", "Key issued": "key" };
+  const actIcon = (action) => ACT_ICON[action] || "edit";
+  const ic = (name, cls = "ic") => el("span", { class: cls, "aria-hidden": "true" }, svg(name));
   /**
    * Client IDs. A demo (trial) company is "Demo:100042" (100000 + its registration number here, so unique); when it
    * goes live it becomes "TXP:100042", the same number. Offline demos carry "Demo:5xxxxx" until they register.
@@ -350,6 +354,7 @@
   }
   function route() {
     if (!secrets) return;
+    if (sheetOpen()) closeDrawers(true);
     const h = location.hash.replace(/^#\/?/, "");
     const [name, rest] = h.split("?");
     const parts = name.split("/");
@@ -366,16 +371,21 @@
     $("btnBack").hidden = v !== "customer";
     const sec = $(VIEW_ID[v]);
     show(VIEW_ID[v]);
-    sec.classList.remove("enter"); void sec.offsetWidth; sec.classList.add("enter");
+    sec.classList.remove("enter", "push"); void sec.offsetWidth; sec.classList.add(v === "customer" ? "push" : "enter");
+    document.body.dataset.view = v;
     renderView();
     $("app").scrollTop = 0; window.scrollTo(0, 0);
   }
   const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
   window.addEventListener("hashchange", route);
+  // Phones: the large page title scrolls away and the small one appears in the bar (as in iOS).
+  const onScroll = () => document.body.classList.toggle("scrolled", window.scrollY > 36);
+  window.addEventListener("scroll", onScroll, { passive: true });
   $("btnBack").addEventListener("click", () => (history.length > 1 ? history.back() : go("#/customers")));
   function renderView() {
     if (!secrets) return;
     $("pageTitle").textContent = view === "customer" ? (customerAt(current) ? customerAt(current).a.licensee : "Customer") : TITLES[view];
+    $("largeTitle").textContent = view === "home" ? "Home" : TITLES[view];
     if (view === "home") renderHome();
     else if (view === "customers") render();
     else if (view === "customer") renderCustomer();
@@ -592,8 +602,8 @@
     $("hello").textContent = `${h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"}, ${me()}.`;
     renderInstall();
     if (!loaded && !customers.length) {
-      $("kpis").replaceChildren(...Array.from({ length: 5 }, () => el("div", { class: "kpi skel" }, el("span", { class: "sk big" }), el("span", { class: "sk" }))));
-      $("attention").replaceChildren(el("li", { class: "skel" }, el("span", { class: "sk" })), el("li", { class: "skel" }, el("span", { class: "sk" })));
+      $("kpis").replaceChildren(...Array.from({ length: 5 }, () => el("div", { class: "kpi skel" }, el("span", { class: "sk circle" }), el("span", { class: "sk big" }), el("span", { class: "sk" }))));
+      $("attention").replaceChildren(...Array.from({ length: 3 }, () => el("li", { class: "att skel" }, el("span", { class: "sk circle" }), el("div", {}, el("span", { class: "sk" }), el("span", { class: "sk short" })))));
       $("homeFeed").replaceChildren();
       $("homeConv").replaceChildren(...skeletonRows(2, 5));
       return;
@@ -604,23 +614,23 @@
     const waiting = requests.filter((r) => r.body).length;
     const amcDue = st.filter((x) => x.m.key === "due").length;
     const problems = st.filter((x) => ["problem", "expired", "grace", "expiring"].includes(x.s.key)).length;
-    const kpi = (v, l, sub, tone, href) => el("a", { class: `kpi t-${tone}`, href }, el("span", { class: "v", text: String(v) }), el("span", { class: "l", text: l }), sub ? el("span", { class: "s", text: sub }) : null);
+    const kpi = (v, l, sub, tone, href, icon) => el("a", { class: `kpi t-${tone}`, href }, el("span", { class: "kpi-top" }, ic(icon, "kpi-ic"), svg("chev")), el("span", { class: "v", text: String(v) }), el("span", { class: "l", text: l }), sub ? el("span", { class: "s", text: sub }) : null);
     $("kpis").replaceChildren(
-      kpi(live, "Active customers", `${customers.length} in total`, "blue", "#/customers"),
-      kpi(waiting, "Requests waiting", waiting ? "Review and approve" : "Nothing to review", waiting ? "warn" : "calm", "#/requests"),
-      kpi(onTrial, "Demos on trial", `${conversions().length} went live`, "blue", "#/demos"),
-      kpi(amcDue, `AMC due in ${AMC_DUE} days`, st.filter((x) => x.m.key === "expired").length ? `${st.filter((x) => x.m.key === "expired").length} expired` : "", amcDue ? "gold" : "calm", "#/customers?f=amcDue"),
-      kpi(problems, "Need attention", "Expiring, expired or a problem", problems ? "bad" : "calm", "#/customers?f=attention"));
+      kpi(live, "Active customers", `${customers.length} in total`, "blue", "#/customers", "users"),
+      kpi(waiting, "Requests waiting", waiting ? "Review and approve" : "Nothing to review", waiting ? "warn" : "calm", "#/requests", "inbox"),
+      kpi(onTrial, "Demos on trial", `${conversions().length} went live`, "teal", "#/demos", "demo"),
+      kpi(amcDue, `AMC due in ${AMC_DUE} days`, st.filter((x) => x.m.key === "expired").length ? `${st.filter((x) => x.m.key === "expired").length} expired` : "Support and updates", amcDue ? "gold" : "calm", "#/customers?f=amcDue", "shield"),
+      kpi(problems, "Need attention", "Expiring, expired or a problem", problems ? "bad" : "calm", "#/customers?f=attention", "alert"));
     // Needs attention: what to act on, most urgent first.
     const items = [];
-    for (const r of requests.filter((x) => x.body).slice(0, 4)) items.push({ tone: "warn", t: `${KINDS[r.body.kind] || "Request"}: ${r.body.company || "—"}`, s: `Sent ${ago(r.body.sentAt || r.created)}`, act: () => reviewRequest(r), btn: "Review" });
-    for (const x of st.filter((y) => y.s.key === "problem")) items.push({ tone: "bad", t: `${x.c.a.licensee}: GitHub could not issue the key`, s: x.c.a.signError ? x.c.a.signError.message : "", act: () => openCustomer(x.c), btn: "Open" });
-    for (const x of st.filter((y) => y.s.key === "pending")) items.push({ tone: "calm", t: `${x.c.a.licensee}: signing the new key`, s: "Takes about a minute", act: () => openCustomer(x.c), btn: "Open" });
-    for (const x of st.filter((y) => ["expired", "grace", "expiring"].includes(y.s.key)).sort((p, q) => (p.s.left ?? 0) - (q.s.left ?? 0))) items.push({ tone: x.s.key === "expiring" ? "warn" : "bad", t: `${x.c.a.licensee}: ${x.s.label.toLowerCase()}`, s: x.s.left >= 0 ? `${x.s.left} days left` : `${-x.s.left} days ago`, act: () => openDrawer("renew", x.c), btn: "Renew" });
-    for (const x of st.filter((y) => y.m.key === "due").sort((p, q) => p.m.left - q.m.left)) items.push({ tone: "gold", t: `${x.c.a.licensee}: AMC ends ${fmt(x.c.a.amcEnd)}`, s: `${x.m.left} days left`, act: () => openDrawer("amc", x.c), btn: "Renew AMC" });
-    $("attention").replaceChildren(...(items.length ? items.slice(0, 8).map((i) => el("li", { class: `att t-${i.tone}` }, el("span", { class: "dot" }), el("div", {}, el("b", { text: i.t }), i.s ? el("span", { text: i.s }) : null), el("button", { type: "button", class: "mini", onclick: i.act }, i.btn))) : [el("li", { class: "all-good", text: "Everything is in order. Nothing needs you right now." })]));
+    for (const r of requests.filter((x) => x.body).slice(0, 4)) items.push({ tone: "warn", icon: "inbox", t: `${KINDS[r.body.kind] || "Request"}: ${r.body.company || "—"}`, s: `Sent ${ago(r.body.sentAt || r.created)}`, act: () => reviewRequest(r), btn: "Review" });
+    for (const x of st.filter((y) => y.s.key === "problem")) items.push({ tone: "bad", icon: "alert", t: `${x.c.a.licensee}: GitHub could not issue the key`, s: x.c.a.signError ? x.c.a.signError.message : "", act: () => openCustomer(x.c), btn: "Open" });
+    for (const x of st.filter((y) => y.s.key === "pending")) items.push({ tone: "calm", icon: "clock", t: `${x.c.a.licensee}: signing the new key`, s: "Takes about a minute", act: () => openCustomer(x.c), btn: "Open" });
+    for (const x of st.filter((y) => ["expired", "grace", "expiring"].includes(y.s.key)).sort((p, q) => (p.s.left ?? 0) - (q.s.left ?? 0))) items.push({ tone: x.s.key === "expiring" ? "warn" : "bad", icon: "calendar", t: `${x.c.a.licensee}: ${x.s.label.toLowerCase()}`, s: x.s.left >= 0 ? `${x.s.left} days left` : `${-x.s.left} days ago`, act: () => openDrawer("renew", x.c), btn: "Renew" });
+    for (const x of st.filter((y) => y.m.key === "due").sort((p, q) => p.m.left - q.m.left)) items.push({ tone: "gold", icon: "shield", t: `${x.c.a.licensee}: AMC ends ${fmt(x.c.a.amcEnd)}`, s: `${x.m.left} days left`, act: () => openDrawer("amc", x.c), btn: "Renew AMC" });
+    $("attention").replaceChildren(...(items.length ? items.slice(0, 8).map((i) => el("li", { class: `att t-${i.tone}` }, ic(i.icon, "att-ic"), el("div", {}, el("b", { text: i.t }), i.s ? el("span", { text: i.s }) : null), el("button", { type: "button", class: "mini", onclick: i.act }, i.btn))) : [el("li", { class: "all-good" }, ic("check", "att-ic"), el("div", {}, el("b", { text: "Everything is in order" }), el("span", { text: "Nothing needs you right now." })))]));
     $("homeFeed").replaceChildren(...feed().slice(0, 7).map(feedItem));
-    if (!feed().length) $("homeFeed").replaceChildren(el("li", { class: "muted", text: "Changes you make appear here, with who made them." }));
+    if (!feed().length) $("homeFeed").replaceChildren(el("li", { class: "feed-empty", text: "Changes you make appear here, with who made them." }));
     const conv = conversions().slice(0, 5);
     $("homeConv").replaceChildren(...conv.map(convRow));
     $("homeConvEmpty").hidden = conv.length > 0;
@@ -642,8 +652,10 @@
   }
   function feedItem({ c, h }) {
     return el("li", { onclick: () => openCustomer(c) },
-      el("div", { class: "m" }, el("b", { text: h.action }), ` · ${c.a.licensee}`),
-      el("div", { class: "t", text: `${ago(h.at)} · ${h.by || "—"}` }));
+      ic(actIcon(h.action), `f-ic a-${(h.action || "").split(" ")[0].toLowerCase()}`),
+      el("div", { class: "f-body" },
+        el("div", { class: "m" }, el("b", { text: h.action }), ` · ${c.a.licensee}`),
+        el("div", { class: "t", text: `${ago(h.at)} · ${h.by || "—"}` })));
   }
   const ACT_TABS = [["all", "All"], ["Activated", "Activations"], ["Updated", "Changes"], ["AMC updated", "AMC"], ["Renewed", "Renewals"], ["Modules changed", "Modules"], ["Suspended", "Suspend / resume"], ["Moved to a new PC", "PC moves"], ["Key issued", "Keys issued"]];
   function renderActivity() {
@@ -671,7 +683,7 @@
   function historyEntry(h, c) {
     const ch = h.changes || [];
     return el("li", { class: `entry a-${(h.action || "").split(" ")[0].toLowerCase()}` },
-      el("span", { class: "node" }),
+      el("span", { class: "node" }, svg(actIcon(h.action))),
       el("div", { class: "entry-body" },
         el("div", { class: "entry-head" },
           el("b", { text: h.action || "Change" }),
@@ -707,7 +719,7 @@
     }
     const a = c.a, st = statusOf(a), m = amcOf(a);
     const t = trialOf(c);
-    const btn = (label, fn, cls = "ghost") => el("button", { type: "button", class: cls, onclick: fn }, label);
+    const btn = (label, fn, icon, cls = "") => el("button", { type: "button", class: `act ${cls}`, onclick: fn }, ic(icon, "act-ic"), el("span", { text: label }));
     const total = a.amcStart && a.amcEnd ? Math.max(1, days(a.amcStart, a.amcEnd)) : 365;
     // The licence card: who, which Client ID, the licence and the AMC at a glance.
     const card = el("section", { class: "lic-card" },
@@ -719,29 +731,29 @@
         el("div", {}, el("span", { text: "Licence" }), el("b", { text: a.lifetime ? "Lifetime" : `Until ${fmt(a.expiresAt)}` }), el("small", { text: a.lifetime ? "Never expires" : st.left == null ? "" : st.left >= 0 ? `${st.left} days left` : `${-st.left} days ago` })),
         el("div", {}, el("span", { text: "AMC" }), el("b", { text: a.amcEnd ? `Until ${fmt(a.amcEnd)}` : "No AMC" }), a.amcEnd ? el("div", { class: "track light" }, bar(`a-${m.key}`, Math.max(0, Math.min(100, Math.round((Math.max(0, m.left) / total) * 100))))) : null, el("small", { text: m.key === "none" ? "Support and updates not covered" : m.left >= 0 ? `${m.left} days left` : `Ended ${-m.left} days ago` }))));
     const actions = el("div", { class: "cust-actions" },
-      btn("Update AMC", () => openDrawer("amc", c), "primary"),
-      a.lifetime ? null : btn("Renew licence", () => openDrawer("renew", c)),
-      btn("Change", () => openDrawer("change", c)),
-      btn("Move to new PC", () => openDrawer("move", c)),
-      btn("Copy key", () => copyKey(c)),
-      a.suspended ? btn("Resume", () => setSuspended(c, false)) : btn("Suspend", () => setSuspended(c, true), "ghost danger-text"));
+      btn("AMC", () => openDrawer("amc", c), "shield", "main"),
+      a.lifetime ? null : btn("Renew", () => openDrawer("renew", c), "renew"),
+      btn("Change", () => openDrawer("change", c), "edit"),
+      btn("New PC", () => openDrawer("move", c), "swap"),
+      btn("Copy key", () => copyKey(c), "copy"),
+      a.suspended ? btn("Resume", () => setSuspended(c, false), "play") : btn("Suspend", () => setSuspended(c, true), "pause", "danger"));
     const problem = st.key === "problem" ? el("div", { class: "issue fail" }, el("b", { text: "GitHub could not issue the key. " }), a.signError.message, " Fix it with Change, then save again.")
       : st.key === "pending" ? el("div", { class: "issue" }, el("span", { class: "spinner" }), "GitHub is signing the new key. This page updates by itself.") : null;
     // Current configuration: what is licensed and, when TypX Pro reports it, what is in use.
-    const fact = (label, value, sub, id) => el("div", { class: "fact", id }, el("span", { text: label }), el("b", {}, value), sub ? el("small", {}, sub) : null);
-    const usersFact = fact("Users", unlimited(a.maxUsers), "Active users: checking…", "fUsersFact");
-    const branchesFact = fact("Branches", unlimited(a.maxBranches), "Active branches: checking…", "fBranchesFact");
+    const fact = (label, value, sub, id, icon) => el("div", { class: "fact", id }, el("span", { class: "fact-l" }, icon ? svg(icon) : null, label), el("b", {}, value), sub ? el("small", {}, sub) : null);
+    const usersFact = fact("Users", unlimited(a.maxUsers), "Active users: checking…", "fUsersFact", "user");
+    const branchesFact = fact("Branches", unlimited(a.maxBranches), "Active branches: checking…", "fBranchesFact", "building");
     const off = offOf(a);
     const config = el("section", { class: "card" },
       el("div", { class: "card-head" }, el("h2", { text: "Current configuration" }), el("span", { class: "muted small", text: a.issued ? `Key ${a.issuedRevision ?? 1} issued ${fmt(a.issued)}` : "" })),
       el("div", { class: "facts" },
         usersFact, branchesFact,
-        fact("Modules", off.size ? `${modsText(a)} included` : "All modules", `${optional().length} optional modules in TypX Pro`),
-        fact("Edition", a.edition === "premium" ? "Premium" : "Standard"),
-        a.lifetime ? fact("Licence", "Lifetime") : fact("Grace days", String(a.graceDays ?? 7), "After the licence ends"),
-        fact("Customer since", fmt(a.createdAt || a.issued)),
-        fact("PC moves", a.previousInstallIds && a.previousInstallIds.length ? String(a.previousInstallIds.length) : "None", a.movedAt ? `Last moved ${fmt(a.movedAt)}` : null),
-        fact("TypX Pro version", "—", "Reported by the customer's TypX Pro", "fAppFact")));
+        fact("Modules", off.size ? `${modsText(a)} included` : "All modules", `${optional().length} optional modules in TypX Pro`, null, "grid"),
+        fact("Edition", a.edition === "premium" ? "Premium" : "Standard", null, null, "star"),
+        a.lifetime ? fact("Licence", "Lifetime", "Never expires", null, "infinity") : fact("Grace days", String(a.graceDays ?? 7), "After the licence ends", null, "hourglass"),
+        fact("Customer since", fmt(a.createdAt || a.issued), null, null, "calendar"),
+        fact("PC moves", a.previousInstallIds && a.previousInstallIds.length ? String(a.previousInstallIds.length) : "None", a.movedAt ? `Last moved ${fmt(a.movedAt)}` : null, null, "monitor"),
+        fact("TypX Pro version", "—", "Reported by the customer's TypX Pro", "fAppFact", "info")));
     // Modules: every module and submodule, switched on or off here.
     const modOff = new Set(off);
     const saveMods = el("button", { type: "button", class: "primary", hidden: true, onclick: () => saveModules(c, modOff, saveMods) }, "Save modules");
@@ -751,14 +763,15 @@
       el("p", { class: "muted small", text: "Switch off what this customer has not bought. Their TypX Pro hides it from the menu and closes its pages once the new key is published (about a minute)." }),
       modBox);
     modulePicker(modBox, modOff, () => { saveMods.hidden = [...modOff].sort().join() === [...off].sort().join(); });
-    const link = (href, text) => (text ? el("a", { href, text }) : "—");
+    // Contact: one row each, like a phone's contact card (tap to call or write).
+    const cRow = (icon, label, value, href) => el(href && value ? "a" : "div", { class: "c-row", ...(href && value ? { href } : {}) }, ic(icon, "c-ic"), el("span", { class: "c-text" }, el("small", { text: label }), el("span", { text: value || "—" })), href && value ? svg("chev") : null);
     const contact = el("section", { class: "card" },
-      el("div", { class: "card-head" }, el("h2", { text: "Contact" }), el("button", { type: "button", class: "ghost", onclick: () => openDrawer("change", c) }, "Edit")),
-      el("dl", { class: "det-grid" },
-        el("div", {}, el("dt", { text: "Contact person" }), el("dd", { text: a.contact || "—" })),
-        el("div", {}, el("dt", { text: "Mobile" }), el("dd", {}, link(`tel:${(a.phone || "").replace(/[^+0-9]/g, "")}`, a.phone))),
-        el("div", {}, el("dt", { text: "Email" }), el("dd", {}, link(`mailto:${a.email || ""}`, a.email))),
-        el("div", {}, el("dt", { text: "Private note" }), el("dd", { text: a.note || "—" }))));
+      el("div", { class: "card-head" }, el("h2", { text: "Contact" }), el("button", { type: "button", class: "link-btn", onclick: () => openDrawer("change", c) }, svg("edit"), "Edit")),
+      el("div", { class: "c-list" },
+        cRow("user", "Contact person", a.contact),
+        cRow("phone", "Mobile", a.phone, `tel:${(a.phone || "").replace(/[^+0-9]/g, "")}`),
+        cRow("mail", "Email", a.email, `mailto:${a.email || ""}`),
+        cRow("note", "Private note", a.note)));
     const hist = (a.history || []).slice().reverse();
     const older = el("details", { class: "older" }, el("summary", { text: hist.length ? "Earlier changes recorded by GitHub" : "Changes recorded by GitHub" }), el("ol", { class: "feed" }));
     older.addEventListener("toggle", async () => {
@@ -882,6 +895,9 @@
     $("formErr").textContent = "";
     $("issueBox").hidden = true;
     $("saveBtn").disabled = false;
+    $("saveBtn").hidden = false;
+    $("drawerCancel").textContent = "Cancel";
+    $("drawerCancel").className = "ghost";
     const name = c ? c.a.licensee : "";
     const reviewing = !!(req && req.body && req.number);
     $("drawerTitle").textContent = reviewing ? (req.body.kind === "trial" ? "Activate demo company" : "Review request") : { new: "New activation", renew: `Renew ${name}`, change: `Change ${name}`, move: `Move ${name} to a new PC`, amc: `AMC for ${name}` }[mode];
@@ -930,14 +946,45 @@
     if (wants && Array.isArray(r.modules)) for (const k of r.modules) formOff.delete(legacyMap()[k] || k);
     modulePicker($("mList"), formOff, () => { $("modCount").textContent = formOff.size ? `${modsText({ modulesOff: [...formOff] })} included` : "all included"; });
     $("fNote").value = a.note || (r && r.note ? `Customer: ${r.note}`.slice(0, 200) : "");
-    $("scrim").hidden = false;
-    $("drawer").hidden = false;
+    openSheet("drawer");
     $("drawer").querySelector(".drawer-body").scrollTop = 0;
     if (!matchMedia("(pointer: coarse)").matches) (needCode && !$("fReq").value ? $("fReq") : mode === "amc" ? $("fAmcEnd") : $("fName")).focus();
   }
-  function closeDrawers() { for (const id of ["drawer", "inbox", "scrim"]) $(id).hidden = true; editing = null; }
+  /** Sheets (side panels on a laptop): Back, Escape, the scrim, swipe down or Close/Done all close them. */
+  const sheetOpen = () => !$("drawer").hidden || !$("inbox").hidden;
+  function openSheet(id) {
+    $("scrim").hidden = false;
+    const s = $(id);
+    s.hidden = false;
+    s.style.transform = "";
+    document.body.classList.add("sheet-open");
+    if (!(history.state && history.state.sheet)) history.pushState({ sheet: id }, "", location.href);
+  }
+  function closeDrawers(fromBack = false) {
+    const was = sheetOpen();
+    for (const id of ["drawer", "inbox", "scrim"]) $(id).hidden = true;
+    document.body.classList.remove("sheet-open");
+    editing = null;
+    if (was && !fromBack && history.state && history.state.sheet) history.back();
+  }
+  window.addEventListener("popstate", () => { if (sheetOpen()) closeDrawers(true); });
+  /** After saving: the work is done, so the sheet offers Done (it can stay open to watch the key being signed). */
+  function sheetDone() {
+    $("saveBtn").hidden = true;
+    $("drawerReject").hidden = true;
+    $("drawerCancel").textContent = "Done";
+    $("drawerCancel").className = "primary";
+  }
+  for (const id of ["drawer", "inbox"]) {
+    const s = $(id);
+    const grip = s.querySelector(".drawer-head");
+    let y0 = null, dy = 0;
+    grip.addEventListener("touchstart", (e) => { if (matchMedia("(max-width: 759px)").matches) { y0 = e.touches[0].clientY; dy = 0; s.style.transition = "none"; } }, { passive: true });
+    grip.addEventListener("touchmove", (e) => { if (y0 == null) return; dy = Math.max(0, e.touches[0].clientY - y0); s.style.transform = `translateY(${dy}px)`; }, { passive: true });
+    grip.addEventListener("touchend", () => { if (y0 == null) return; y0 = null; s.style.transition = ""; if (dy > 110) closeDrawers(); else s.style.transform = ""; });
+  }
   $("btnNew").addEventListener("click", () => openDrawer("new"));
-  for (const id of ["drawerClose", "drawerCancel", "inboxClose", "inboxCancel", "scrim"]) $(id).addEventListener("click", closeDrawers);
+  for (const id of ["drawerClose", "drawerCancel", "inboxClose", "inboxCancel", "scrim"]) $(id).addEventListener("click", () => closeDrawers());
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeDrawers(); $("menu").hidden = true; } });
   $("drawerReject").addEventListener("click", async () => {
     if (!editing || !editing.req) return;
@@ -971,6 +1018,7 @@
       try {
         await writeFile(c.path, JSON.stringify(next, null, 2) + "\n", `AMC ${cur.licensee} (${c.code}): ${amcEnd ? `${amcStart || "?"} to ${amcEnd}` : "removed"}`, fresh ? fresh.sha : c.sha);
         if (fromReq) await closeRequest(fromReq, "completed", "Approved (AMC).").catch(() => {});
+        sheetDone();
         toast("AMC saved. GitHub is issuing the key.");
         await loadCustomers(true); renderView(); watchSigning();
         await waitForKey(c.path, next.revision, c.installId);
@@ -1039,6 +1087,7 @@
       if (mode === "new") for (const t of trials.filter((x) => x.open && x.installId === installId)) await closeRequest(t, "completed", `Activated as ${code}.`).catch(() => {});
       // Any other open request from the same PC (it asked from the trial and from Activate now) is answered too.
       if (mode === "new") for (const o of requests.filter((x) => x !== fromReq && x.body && (parseRequest(x.body.request || "") || {}).i === installId)) await closeRequest(o, "completed", `Approved (${code}).`).catch(() => {});
+      sheetDone();
       toast(mode === "new" ? `Saved as ${code}. GitHub is signing the licence.` : "Saved. GitHub is issuing the new key.");
       await loadCustomers(true); renderView(); watchSigning();
       await waitForKey(path, approval.revision, installId);
@@ -1053,7 +1102,7 @@
     const box = $("issueBox");
     box.hidden = false;
     box.className = "issue";
-    box.replaceChildren(el("span", { class: "spinner" }), "Signing on GitHub. This takes about a minute; you can close this panel.");
+    box.replaceChildren(el("span", { class: "spinner" }), "Signing on GitHub. This takes about a minute; you can close this now, it carries on.");
     for (let i = 0; i < 60; i++) {
       await sleep(i === 0 ? 6000 : 4000);
       if (!secrets) return;
@@ -1064,6 +1113,7 @@
         box.className = "issue fail";
         box.replaceChildren(el("b", { text: "GitHub could not issue this licence. " }), a.signError.message, el("br"), "Fix it with Change, then save again.");
         $("saveBtn").disabled = false;
+        $("saveBtn").hidden = false;
         await loadCustomers(true); renderView();
         return;
       }
@@ -1261,7 +1311,7 @@
       : match ? el("div", { class: "req-match" }, "Existing customer ", el("b", { text: `${match.a.licensee} (${match.code})` }), `, ${match.a.lifetime ? "lifetime licence" : `licensed until ${fmt(match.a.expiresAt)}`}${match.a.amcEnd ? `, AMC until ${fmt(match.a.amcEnd)}` : ""}.`) : null;
     return el("article", { class: "req" },
       el("div", { class: "req-main" },
-        el("div", { class: "req-head" }, el("span", { class: `kind k-${kind}`, text: KINDS[kind] }), el("b", { text: b.company || "—" }), kind === "move" && b.clientId ? el("span", { class: "chip-code", text: b.clientId }) : null),
+        el("div", { class: "req-head" }, ic({ new: "sparkle", move: "swap", renew: "renew", upgrade: "plus" }[kind], `req-ic k-${kind}`), el("div", { class: "req-title" }, el("b", { text: b.company || "—" }), el("span", { class: `kind k-${kind}`, text: KINDS[kind] })), kind === "move" && b.clientId ? el("span", { class: "chip-code", text: b.clientId }) : null),
         el("div", { class: "req-meta" },
           b.contact ? el("span", { text: b.contact }) : null,
           b.mobile ? el("a", { href: `tel:${b.mobile.replace(/[^+0-9]/g, "")}`, text: b.mobile }) : null,
@@ -1273,8 +1323,8 @@
       el("div", { class: "req-side" },
         el("span", { class: "when", title: fmtTime(b.sentAt || r.created), text: ago(b.sentAt || r.created) }),
         el("div", { class: "btns" },
-          el("button", { type: "button", class: "ghost danger-text", onclick: () => rejectRequest(r) }, "Reject"),
-          el("button", { type: "button", class: "primary", onclick: () => reviewRequest(r) }, "Review"))));
+          el("button", { type: "button", class: "ghost danger-text", onclick: () => rejectRequest(r) }, svg("x"), "Reject"),
+          el("button", { type: "button", class: "primary", onclick: () => reviewRequest(r) }, svg("check"), "Review"))));
   }
   async function closeRequest(r, reason, comment) {
     if (comment) await gh(`/repos/${INBOX_REPO}/issues/${r.number}/comments`, { method: "POST", body: JSON.stringify({ body: comment }) });
@@ -1310,9 +1360,8 @@
     $("inboxToken").value = "";
     $("inboxExp").value = addMonths(today(), 12);
     $("inboxState").replaceChildren(inboxOpen() ? `Open. The current inbox key expires on ${fmt(inboxCfg.exp)}. Paste a new key to replace it.` : "Not open yet. Customers cannot send requests until you set it up.");
-    $("scrim").hidden = false;
-    $("inbox").hidden = false;
-    $("inboxToken").focus();
+    openSheet("inbox");
+    if (!matchMedia("(pointer: coarse)").matches) $("inboxToken").focus();
   }
   $("btnInbox").addEventListener("click", openInbox);
   $("formInbox").addEventListener("submit", async (e) => {
@@ -1346,7 +1395,7 @@
   /* ---------- account menu ---------- */
   function renderMe() {
     $("menuName").textContent = me();
-    $("avatarText").textContent = me().trim().charAt(0).toUpperCase() || "T";
+    $("avatarText").textContent = $("menuAvatar").textContent = me().trim().charAt(0).toUpperCase() || "T";
   }
   $("btnMenu").addEventListener("click", () => { const m = $("menu"); m.hidden = !m.hidden; $("btnMenu").setAttribute("aria-expanded", String(!m.hidden)); });
   document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap")) $("menu").hidden = true; });
