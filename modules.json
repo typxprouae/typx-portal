@@ -1,6 +1,6 @@
 {
   "v": 1,
-  "app": "2.38.0",
+  "app": "2.39.0",
   "legacy": {
     "queue": "queue",
     "wallets": "finance/wallets",
