@@ -1343,6 +1343,7 @@
         el("div", { class: "req-meta" },
           el("span", {}, "Owner ", el("b", { text: b.username || "—" }), b.fullName ? ` (${b.fullName})` : ""),
           b.email ? el("a", { href: `mailto:${b.email}`, text: b.email }) : null),
+        ((req) => el("div", { class: "req-meta" }, "From ", el("b", { text: b.pc ? `PC ${b.pc}` : "this PC" }), req ? ` · ID ${req.i.slice(0, 8)} · company code ${req.c}` : "", b.ip ? ` · ${b.ip}` : "", b.app ? ` · TypX Pro ${b.app}` : "", ` · ${fmtTime(b.sentAt || r.created)}`))(parseRequest(b.request || "")),
         el("div", { class: "req-note" }, phone ? ["Call the registered mobile ", el("a", { href: `tel:${phone.replace(/[^+0-9]/g, "")}`, text: phone }), " and confirm it is the Owner before you approve."] : "No registered mobile for this PC. Confirm the Owner another way before you approve."),
         match ? null : el("div", { class: "issue fail", text: "This PC is not one of your customers (a demo, or a PC that was moved). Check carefully." })),
       el("div", { class: "req-side" },
