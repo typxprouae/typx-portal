@@ -522,6 +522,7 @@ details.older .feed li { display: block; }
 .k-renew { background: var(--gold-soft); color: var(--gold-ink); }
 .k-upgrade { background: var(--ok-soft); color: var(--ok); }
 .k-trial { background: var(--fill-2); color: var(--ink-2); }
+.k-owner-reset, .req-ic.k-owner-reset { background: var(--bad-soft, #fdecec); color: var(--bad, #c62828); }
 .chip-code { font-variant-numeric: tabular-nums; font-size: 12px; font-weight: 600; padding: 2px 8px; background: var(--fill); border-radius: 8px; }
 .req-meta { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 10px; color: var(--ink-2); font-size: 13.5px; }
 .req-wants { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }

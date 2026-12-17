@@ -19,7 +19,7 @@
   const ITER = 600000;
   const IDLE_MS = 20 * 60 * 1000;
   const PAGE = 20;
-  const KINDS = { new: "New activation", move: "Moved to a new PC", renew: "Renewal / AMC", upgrade: "More users or branches" };
+  const KINDS = { new: "New activation", move: "Moved to a new PC", renew: "Renewal / AMC", upgrade: "More users or branches", "owner-reset": "Owner password reset" };
   const LIFETIME = "9999-12-31";
   const AMC_DUE = 30;
   // Used until modules.json loads (and by licences made before it): the five modules older licences could limit.
@@ -1213,6 +1213,7 @@
     if (!b) return;
     const match = matchOf(b);
     const kind = KINDS[b.kind] ? b.kind : "new";
+    if (kind === "owner-reset") return approveOwnerReset(r);
     if (kind === "move") return match ? openDrawer("move", match, r) : toast(`No customer has Client ID ${b.clientId}. Check it with the customer, or Reject.`);
     if (!match) return openDrawer("new", null, r);
     const amc = kind === "renew" && (match.a.lifetime || match.a.amcEnd);
@@ -1304,6 +1305,7 @@
     const b = r.body;
     const match = matchOf(b);
     const kind = KINDS[b.kind] ? b.kind : "new";
+    if (kind === "owner-reset") return resetCard(r, b, match);
     const plus = b.kind === "upgrade" ? "+" : "";
     const wants = [b.users ? `${plus}${b.users} users` : null, b.branches ? `${plus}${b.branches} branch${b.branches > 1 ? "es" : ""}` : null, Array.isArray(b.modules) && b.modules.length ? b.modules.map((k) => itemName(legacyMap()[k] || k)).join(", ") : null].filter(Boolean);
     if (!wants.length && (b.kind === "new" || !b.kind)) wants.push("Choose the package when activating");
@@ -1326,6 +1328,40 @@
         el("div", { class: "btns" },
           el("button", { type: "button", class: "ghost danger-text", onclick: () => rejectRequest(r) }, svg("x"), "Reject"),
           el("button", { type: "button", class: "primary", onclick: () => reviewRequest(r) }, svg("check"), "Review"))));
+  }
+  /**
+   * Owner password reset (sent from the TypX Pro sign-in page when the Owner has no e-mail and no other administrator).
+   * Call the customer's registered mobile first. Approving writes approvals/resets/reset-<number>.json; GitHub signs a
+   * one-time permission for that PC only, and the Owner chooses the new password there (nobody else ever knows it).
+   */
+  const phoneOf = (match) => (match && match.a.phone) || "";
+  function resetCard(r, b, match) {
+    const phone = phoneOf(match);
+    return el("article", { class: "req" },
+      el("div", { class: "req-main" },
+        el("div", { class: "req-head" }, ic("lock", "req-ic k-owner-reset"), el("div", { class: "req-title" }, el("b", { text: (match && match.a.licensee) || b.company || "—" }), el("span", { class: "kind k-owner-reset", text: KINDS["owner-reset"] })), match ? el("span", { class: "chip-code", text: match.code }) : null),
+        el("div", { class: "req-meta" },
+          el("span", {}, "Owner ", el("b", { text: b.username || "—" }), b.fullName ? ` (${b.fullName})` : ""),
+          b.email ? el("a", { href: `mailto:${b.email}`, text: b.email }) : null),
+        el("div", { class: "req-note" }, phone ? ["Call the registered mobile ", el("a", { href: `tel:${phone.replace(/[^+0-9]/g, "")}`, text: phone }), " and confirm it is the Owner before you approve."] : "No registered mobile for this PC. Confirm the Owner another way before you approve."),
+        match ? null : el("div", { class: "issue fail", text: "This PC is not one of your customers (a demo, or a PC that was moved). Check carefully." })),
+      el("div", { class: "req-side" },
+        el("span", { class: "when", title: fmtTime(b.sentAt || r.created), text: ago(b.sentAt || r.created) }),
+        el("div", { class: "btns" },
+          el("button", { type: "button", class: "ghost danger-text", onclick: () => rejectRequest(r) }, svg("x"), "Reject"),
+          el("button", { type: "button", class: "primary", onclick: () => approveOwnerReset(r) }, svg("check"), "Approve reset"))));
+  }
+  async function approveOwnerReset(r) {
+    const b = r.body;
+    const match = matchOf(b);
+    const who = `${b.username || "the Owner"} at ${(match && match.a.licensee) || b.company || "this customer"}`;
+    if (!confirm(`Approve the password reset for ${who}?\n\nOnly approve after you called ${phoneOf(match) || "the customer"} and confirmed it is the Owner. The Owner then chooses a new password on that PC (the permission works once, for 2 hours).`)) return;
+    try {
+      const approval = { kind: "owner-reset", request: b.request, issue: r.number, username: b.username || "", company: (match && match.a.licensee) || b.company || "", companyCode: (match && match.code) || b.companyCode || "", approvedAt: new Date().toISOString(), approvedBy: me() };
+      await writeFile(`approvals/resets/reset-${r.number}.json`, JSON.stringify(approval, null, 2) + "\n", `Approve owner password reset #${r.number}`);
+      await closeRequest(r, "completed", "Approved. The Owner can choose a new password on the TypX Pro sign-in page.");
+      toast("Approved. The customer's sign-in page asks for a new password within a minute or two.");
+    } catch (err) { toast(err.message); }
   }
   async function closeRequest(r, reason, comment) {
     if (comment) await gh(`/repos/${INBOX_REPO}/issues/${r.number}/comments`, { method: "POST", body: JSON.stringify({ body: comment }) });
