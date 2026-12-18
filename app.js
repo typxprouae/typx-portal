@@ -1344,7 +1344,7 @@
           el("span", {}, "Owner ", el("b", { text: b.username || "—" }), b.fullName ? ` (${b.fullName})` : ""),
           b.email ? el("a", { href: `mailto:${b.email}`, text: b.email }) : null),
         ((req) => el("div", { class: "req-meta" }, "From ", el("b", { text: b.pc ? `PC ${b.pc}` : "this PC" }), req ? ` · ID ${req.i.slice(0, 8)} · company code ${req.c}` : "", b.ip ? ` · ${b.ip}` : "", b.app ? ` · TypX Pro ${b.app}` : "", ` · ${fmtTime(b.sentAt || r.created)}`))(parseRequest(b.request || "")),
-        el("div", { class: "req-note" }, phone ? ["Call the registered mobile ", el("a", { href: `tel:${phone.replace(/[^+0-9]/g, "")}`, text: phone }), " and confirm it is the Owner before you approve."] : "No registered mobile for this PC. Confirm the Owner another way before you approve."),
+        el("div", { class: "req-note" }, ["Check the PC and customer above before you approve. Approving shows a temporary password on that PC only; the Owner must then choose a new one.", ...(phone ? [" Registered mobile: ", el("a", { href: `tel:${phone.replace(/[^+0-9]/g, "")}`, text: phone })] : [])]),
         match ? null : el("div", { class: "issue fail", text: "This PC is not one of your customers (a demo, or a PC that was moved). Check carefully." })),
       el("div", { class: "req-side" },
         el("span", { class: "when", title: fmtTime(b.sentAt || r.created), text: ago(b.sentAt || r.created) }),
@@ -1356,12 +1356,12 @@
     const b = r.body;
     const match = matchOf(b);
     const who = `${b.username || "the Owner"} at ${(match && match.a.licensee) || b.company || "this customer"}`;
-    if (!confirm(`Approve the password reset for ${who}?\n\nOnly approve after you called ${phoneOf(match) || "the customer"} and confirmed it is the Owner. The Owner then chooses a new password on that PC (the permission works once, for 2 hours).`)) return;
+    if (!confirm(`Approve the password reset for ${who}?\n\nA temporary password then appears on that PC only (within a minute or two). The Owner signs in with it and must choose a new password. The permission works once, for 2 hours.`)) return;
     try {
       const approval = { kind: "owner-reset", request: b.request, issue: r.number, username: b.username || "", company: (match && match.a.licensee) || b.company || "", companyCode: (match && match.code) || b.companyCode || "", approvedAt: new Date().toISOString(), approvedBy: me() };
       await writeFile(`approvals/resets/reset-${r.number}.json`, JSON.stringify(approval, null, 2) + "\n", `Approve owner password reset #${r.number}`);
-      await closeRequest(r, "completed", "Approved. The Owner can choose a new password on the TypX Pro sign-in page.");
-      toast("Approved. The customer's sign-in page asks for a new password within a minute or two.");
+      await closeRequest(r, "completed", "Approved. A temporary password appears on the TypX Pro reset page of that PC.");
+      toast("Approved. The temporary password appears on the customer's PC within a minute or two.");
     } catch (err) { toast(err.message); }
   }
   async function closeRequest(r, reason, comment) {
