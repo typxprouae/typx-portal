@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' data:; style-src 'self'; script-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
-<meta name="theme-color" content="#0F1B2D">
+<meta name="theme-color" content="#ffffff">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -25,6 +25,7 @@
   <symbol id="i-demo" viewBox="0 0 24 24"><path d="M9 3h6M10 3v5.5L4.6 18.2A1.9 1.9 0 0 0 6.3 21h11.4a1.9 1.9 0 0 0 1.7-2.8L14 8.5V3"/><path d="M7.5 14h9"/></symbol>
   <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6z"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5L20 16M20 20v-4h-4"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5 8 12l7 7"/></symbol>
@@ -81,6 +82,7 @@
 
   <div class="col">
     <header class="top" id="top" hidden>
+      <button type="button" class="icon-btn nav-btn" id="btnNav" aria-label="Menu"><svg><use href="#i-menu"/></svg></button>
       <button type="button" class="icon-btn back" id="btnBack" aria-label="Back" hidden><svg><use href="#i-back"/></svg></button>
       <div class="top-title"><h1 id="pageTitle">Home</h1></div>
       <div class="top-actions">
@@ -140,20 +142,6 @@
       <section class="view" id="viewHome" hidden>
         <p class="hello" id="hello"></p>
         <div class="install-card" id="installCard" hidden></div>
-        <section class="launcher" aria-label="Quick actions">
-          <div class="launch-hero">
-            <span class="ic launch-hero-ic" aria-hidden="true"><svg><use href="#i-key"/></svg></span>
-            <div class="launch-text"><h2>Activate a customer</h2><p>Paste a request code or pick a request; GitHub signs the key and their TypX Pro activates by itself.</p></div>
-            <button type="button" class="primary" id="launchNew"><svg><use href="#i-plus"/></svg>New activation</button>
-          </div>
-          <nav class="launch-grid" aria-label="Go to">
-            <a href="#/requests" class="tile"><span class="ic tile-ic t-warn" aria-hidden="true"><svg><use href="#i-inbox"/></svg></span><span class="tile-text"><b>Review requests</b><small>Approve or reject</small></span></a>
-            <a href="#/customers" class="tile"><span class="ic tile-ic t-blue" aria-hidden="true"><svg><use href="#i-users"/></svg></span><span class="tile-text"><b>Customers</b><small>Licences and AMC</small></span></a>
-            <a href="#/demos" class="tile"><span class="ic tile-ic t-teal" aria-hidden="true"><svg><use href="#i-demo"/></svg></span><span class="tile-text"><b>Demo companies</b><small>Trials to activate</small></span></a>
-            <a href="#/customers?f=amcDue" class="tile"><span class="ic tile-ic t-gold" aria-hidden="true"><svg><use href="#i-shield"/></svg></span><span class="tile-text"><b>AMC renewals</b><small>Due in 30 days</small></span></a>
-            <a href="#/activity" class="tile"><span class="ic tile-ic t-calm" aria-hidden="true"><svg><use href="#i-clock"/></svg></span><span class="tile-text"><b>Activity</b><small>Every change</small></span></a>
-          </nav>
-        </section>
         <div class="kpis" id="kpis"></div>
         <div class="home-grid">
           <section class="card">
@@ -164,7 +152,7 @@
             <div class="card-head"><h2><svg><use href="#i-clock"/></svg>Recent activity</h2><a href="#/activity" class="more">See all<svg><use href="#i-chev"/></svg></a></div>
             <ol class="feed" id="homeFeed"></ol>
           </section>
-          <section class="card span2">
+          <section class="card span2" hidden>
             <div class="card-head"><h2><svg><use href="#i-sparkle"/></svg>Demo companies that went live</h2><a href="#/demos?tab=converted" class="more">See all<svg><use href="#i-chev"/></svg></a></div>
             <div class="table-wrap flat"><table class="grid conv"><thead><tr><th>Demo ID</th><th>Demo company</th><th>Live Client ID</th><th>Activated</th><th>Status</th></tr></thead><tbody id="homeConv"></tbody></table></div>
             <p class="empty" id="homeConvEmpty" hidden>No demo company has gone live yet.</p>
@@ -235,15 +223,9 @@
     </main>
   </div>
 
-  <nav class="tabbar" id="tabbar" aria-label="Main" hidden>
-    <a href="#/home" data-view="home"><svg><use href="#i-home"/></svg><span>Home</span></a>
-    <a href="#/customers" data-view="customers"><svg><use href="#i-users"/></svg><span>Customers</span></a>
-    <a href="#/demos" data-view="demos"><svg><use href="#i-demo"/></svg><span>Demos</span><span class="dot" id="trialDot" hidden></span></a>
-    <a href="#/requests" data-view="requests"><svg><use href="#i-inbox"/></svg><span>Requests</span><span class="badge" id="reqBadge" hidden></span></a>
-    <a href="#/activity" data-view="activity"><svg><use href="#i-clock"/></svg><span>Activity</span></a>
-  </nav>
 </div>
 
+<div class="nav-scrim" id="navScrim"></div>
 <div class="scrim" id="scrim" hidden></div>
 <aside class="drawer" id="msgDrawer" aria-labelledby="msgTitle" role="dialog" hidden>
   <div class="drawer-head"><span class="grabber" aria-hidden="true"></span><div class="dh-text"><h2 id="msgTitle">Messages to customers</h2><div class="det-sub">Shown in the bell of TypX Pro (Owner and Admins). Signed by GitHub with the vendor key.</div></div><button class="close-btn" id="msgClose" type="button" aria-label="Close"><svg><use href="#i-x"/></svg></button></div>

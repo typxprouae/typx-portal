@@ -356,7 +356,8 @@
   function show(id) {
     for (const v of ["viewSetup", "viewLogin", ...Object.values(VIEW_ID)]) $(v).hidden = v !== id;
     const inside = !!secrets;
-    $("rail").hidden = $("top").hidden = $("tabbar").hidden = !inside;
+    $("rail").hidden = $("top").hidden = !inside;
+    if (!inside) document.body.classList.remove("nav-open");
     document.body.classList.toggle("locked", !inside);
   }
   function route() {
@@ -376,6 +377,7 @@
       if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
     }
     $("btnBack").hidden = v !== "customer";
+    document.body.classList.remove("nav-open");
     const sec = $(VIEW_ID[v]);
     show(VIEW_ID[v]);
     sec.classList.remove("enter", "push"); void sec.offsetWidth; sec.classList.add(v === "customer" ? "push" : "enter");
@@ -388,6 +390,9 @@
   // Phones: the large page title scrolls away and the small one appears in the bar (as in iOS).
   const onScroll = () => document.body.classList.toggle("scrolled", window.scrollY > 36);
   window.addEventListener("scroll", onScroll, { passive: true });
+  // Phones: the sidebar slides in from the start side.
+  $("btnNav").addEventListener("click", () => document.body.classList.toggle("nav-open"));
+  $("navScrim").addEventListener("click", () => document.body.classList.remove("nav-open"));
   $("btnBack").addEventListener("click", () => (history.length > 1 ? history.back() : go("#/customers")));
   function renderView() {
     if (!secrets) return;
@@ -768,7 +773,7 @@
     $("hello").textContent = `${h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"}, ${me()}.`;
     renderInstall();
     if (!loaded && !customers.length) {
-      $("kpis").replaceChildren(...Array.from({ length: 5 }, () => el("div", { class: "kpi skel" }, el("span", { class: "sk circle" }), el("span", { class: "sk big" }), el("span", { class: "sk" }))));
+      $("kpis").replaceChildren(...Array.from({ length: 4 }, () => el("div", { class: "kpi skel" }, el("span", { class: "sk circle" }), el("span", { class: "sk big" }), el("span", { class: "sk" }))));
       $("attention").replaceChildren(...Array.from({ length: 3 }, () => el("li", { class: "att skel" }, el("span", { class: "sk circle" }), el("div", {}, el("span", { class: "sk" }), el("span", { class: "sk short" })))));
       $("homeFeed").replaceChildren();
       $("homeConv").replaceChildren(...skeletonRows(2, 5));
@@ -782,11 +787,10 @@
     const problems = st.filter((x) => ["problem", "expired", "grace", "expiring"].includes(x.s.key)).length;
     const kpi = (v, l, sub, tone, href, icon) => el("a", { class: `kpi t-${tone}`, href }, el("span", { class: "kpi-top" }, ic(icon, "kpi-ic"), svg("chev")), el("span", { class: "v", text: String(v) }), el("span", { class: "l", text: l }), sub ? el("span", { class: "s", text: sub }) : null);
     $("kpis").replaceChildren(
-      kpi(live, "Active customers", `${customers.length} in total`, "blue", "#/customers", "users"),
-      kpi(waiting, "Requests waiting", waiting ? "Review and approve" : "Nothing to review", waiting ? "warn" : "calm", "#/requests", "inbox"),
-      kpi(onTrial, "Demos on trial", `${conversions().length} went live`, "teal", "#/demos", "demo"),
-      kpi(amcDue, `AMC due in ${AMC_DUE} days`, st.filter((x) => x.m.key === "expired").length ? `${st.filter((x) => x.m.key === "expired").length} expired` : "Support and updates", amcDue ? "gold" : "calm", "#/customers?f=amcDue", "shield"),
-      kpi(problems, "Need attention", "Expiring, expired or a problem", problems ? "bad" : "calm", "#/customers?f=attention", "alert"));
+      kpi(customers.length, "Customers", `${onTrial} demos on trial`, "calm", "#/customers", "users"),
+      kpi(live, "Live now", problems ? `${problems} need attention` : "All in order", "ok", "#/customers", "check"),
+      kpi(amcDue, `AMC due ≤${AMC_DUE} days`, st.filter((x) => x.m.key === "expired").length ? `${st.filter((x) => x.m.key === "expired").length} expired` : "Support and updates", amcDue ? "warn" : "calm", "#/customers?f=amcDue", "shield"),
+      kpi(waiting, "Requests waiting", waiting ? "Review and approve" : "Nothing to review", waiting ? "warn" : "calm", "#/requests", "inbox"));
     // Needs attention: what to act on, most urgent first.
     const items = [];
     for (const r of requests.filter((x) => x.body).slice(0, 4)) items.push({ tone: "warn", icon: "inbox", t: `${KINDS[r.body.kind] || "Request"}: ${r.body.company || "—"}`, s: `Sent ${ago(r.body.sentAt || r.created)}`, act: () => reviewRequest(r), btn: "Review" });
@@ -1199,7 +1203,6 @@
     grip.addEventListener("touchend", () => { if (y0 == null) return; y0 = null; s.style.transition = ""; if (dy > 110) closeDrawers(); else s.style.transform = ""; });
   }
   $("btnNew").addEventListener("click", () => openDrawer("new"));
-  $("launchNew").addEventListener("click", () => openDrawer("new"));
   for (const id of ["drawerClose", "drawerCancel", "inboxClose", "inboxCancel", "msgClose", "msgCancel", "scrim"]) $(id).addEventListener("click", () => closeDrawers());
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeDrawers(); $("menu").hidden = true; } });
   $("drawerReject").addEventListener("click", async () => {
@@ -1404,10 +1407,9 @@
   }
   function renderCounts() {
     const n = requests.filter((r) => r.body).length;
-    for (const id of ["reqCount", "reqBadge"]) { $(id).hidden = !n; $(id).textContent = String(n); }
+    for (const id of ["reqCount"]) { $(id).hidden = !n; $(id).textContent = String(n); }
     const active = trials.filter((t) => trialState(t).key === "trial").length;
     $("trialCount").hidden = !active; $("trialCount").textContent = String(active);
-    $("trialDot").hidden = !active;
     document.title = n ? `(${n}) TypX Pro Licence Portal` : "TypX Pro Licence Portal";
   }
   function renderRequests() {
