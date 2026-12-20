@@ -654,7 +654,7 @@
           }
           if (!u) continue;
           const issue = Number(String(cm.issue_url || "").split("/").pop());
-          u = { ...u, seen: u.seen || u.at || cm.updated_at };
+          u = { ...u, seen: u.seen || u.at || cm.updated_at, issue };
           if (issue && !byIssue.has(issue)) byIssue.set(issue, u);
           if (u.installId && !byInstall.has(u.installId)) byInstall.set(u.installId, u);
         }
@@ -878,6 +878,51 @@
     usageCache.set(t.number, u);
     return u;
   }
+  /**
+   * 2.44: the customer's backup password (recovery copy). TypX Pro keeps it as a sealed typx-backup comment on its
+   * check-in issue (sent only when it changes); an activation request may also carry it. Opened here only.
+   */
+  const backupCache = new Map();
+  async function backupOf(c) {
+    if (!inboxOpen() || !c.installId) return null;
+    if (backupCache.has(c.installId)) return backupCache.get(c.installId);
+    let best = null;
+    const issues = [...new Set([checkinOf(c) && checkinOf(c).issue, trialOf(c) && trialOf(c).number].filter(Boolean))];
+    for (const n of issues) {
+      try {
+        const cs = (await gh(`/repos/${INBOX_REPO}/issues/${n}/comments?per_page=100`)) || [];
+        for (const cm of cs.slice().reverse()) {
+          const m = /```typx-backup\n([\s\S]*?)\n```/.exec(cm.body || "");
+          if (!m) continue;
+          const b = await openSealed(JSON.parse(m[1])).catch(() => null);
+          if (b && b.backupKey && b.installId === c.installId && (!best || b.at > best.at)) best = { pass: b.backupKey, at: b.at };
+          break;
+        }
+      } catch { /* try the next */ }
+    }
+    if (!best) for (const { r } of opened.values()) {
+      const q = r.body && r.body.backupKey ? parseRequest(r.body.request || "") : null;
+      if (q && q.i === c.installId && (!best || r.body.sentAt > best.at)) best = { pass: r.body.backupKey, at: r.body.sentAt };
+    }
+    backupCache.set(c.installId, best);
+    return best;
+  }
+  function backupRow(c) {
+    const val = el("span", { text: "Checking…" });
+    const showB = el("button", { type: "button", class: "link-btn", hidden: true }, "Show");
+    const copyB = el("button", { type: "button", class: "link-btn", hidden: true }, "Copy");
+    const row = el("div", { class: "c-row" }, ic("shield", "c-ic"), el("span", { class: "c-text" }, el("small", { text: "Backup password" }), val), showB, copyB);
+    backupOf(c).then((b) => {
+      if (!b) { val.textContent = "Not received yet"; return; }
+      let shown = false;
+      val.textContent = "••••••••••";
+      val.title = `Received ${ago(b.at)}`;
+      showB.hidden = copyB.hidden = false;
+      showB.onclick = () => { shown = !shown; val.textContent = shown ? b.pass : "••••••••••"; val.style.fontFamily = shown ? "monospace" : ""; showB.textContent = shown ? "Hide" : "Show"; };
+      copyB.onclick = async () => { await navigator.clipboard.writeText(b.pass); toast("Backup password copied"); };
+    });
+    return row;
+  }
   function renderCustomer() {
     const box = $("viewCustomer");
     const c = customerAt(current);
@@ -940,7 +985,8 @@
         cRow("user", "Contact person", a.contact),
         cRow("phone", "Mobile", a.phone, `tel:${(a.phone || "").replace(/[^+0-9]/g, "")}`),
         cRow("mail", "Email", a.email, `mailto:${a.email || ""}`),
-        cRow("note", "Private note", a.note)));
+        cRow("note", "Private note", a.note),
+        backupRow(c)));
     const hist = (a.history || []).slice().reverse();
     const older = el("details", { class: "older" }, el("summary", { text: hist.length ? "Earlier changes recorded by GitHub" : "Changes recorded by GitHub" }), el("ol", { class: "feed" }));
     older.addEventListener("toggle", async () => {
