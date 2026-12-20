@@ -49,6 +49,7 @@
   <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5V12M7 6.2a7.5 7.5 0 1 0 10 0"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m3.5 6.5 8.5 6.5 8.5-6.5"/></symbol>
   <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3.5c.6 4.4 2.1 5.9 6.5 6.5-4.4.6-5.9 2.1-6.5 6.5-.6-4.4-2.1-5.9-6.5-6.5 4.4-.6 5.9-2.1 6.5-6.5zM18.5 15.5c.3 1.9.9 2.6 2.8 2.8-1.9.3-2.5.9-2.8 2.8-.3-1.9-.9-2.5-2.8-2.8 1.9-.2 2.5-.9 2.8-2.8z"/></symbol>
   <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></symbol>
   <symbol id="i-infinity" viewBox="0 0 24 24"><path d="M12 12c-2-2.7-3.6-4-5.5-4a4 4 0 0 0 0 8c1.9 0 3.5-1.3 5.5-4zm0 0c2 2.7 3.6 4 5.5 4a4 4 0 0 0 0-8c-1.9 0-3.5 1.3-5.5 4z"/></symbol>
@@ -173,6 +174,7 @@
 
       <!-- Customers -->
       <section class="view" id="viewCustomers" hidden>
+          <div class="msg-bar"><button class="ghost" type="button" id="btnMessages"><svg><use href="#i-mail"/></svg>Messages</button><span class="muted small" id="latestInfo"></span></div>
         <div class="toolbar">
           <div class="chips" role="tablist" id="tabs"></div>
           <label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="Search name, Client ID, Demo ID or mobile" aria-label="Search customers"></label>
@@ -180,7 +182,7 @@
         <p class="error" id="mainErr" role="alert"></p>
         <div class="table-wrap">
           <table class="grid customers">
-            <thead><tr><th>Customer</th><th>Status</th><th>Licence</th><th class="life-col">AMC</th><th class="num">Users</th><th class="num">Branches</th><th>Modules</th><th></th></tr></thead>
+            <thead><tr><th>Customer</th><th>Status</th><th>Version</th><th>Last seen</th><th>Licence</th><th class="life-col">AMC</th><th class="num">Users</th><th class="num">Branches</th><th>Modules</th><th></th></tr></thead>
             <tbody id="rows"></tbody>
           </table>
           <p class="empty" id="empty" hidden></p>
@@ -243,6 +245,27 @@
 </div>
 
 <div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="msgDrawer" aria-labelledby="msgTitle" role="dialog" hidden>
+  <div class="drawer-head"><span class="grabber" aria-hidden="true"></span><div class="dh-text"><h2 id="msgTitle">Messages to customers</h2><div class="det-sub">Shown in the bell of TypX Pro (Owner and Admins). Signed by GitHub with the vendor key.</div></div><button class="close-btn" id="msgClose" type="button" aria-label="Close"><svg><use href="#i-x"/></svg></button></div>
+  <form id="formMsg" class="drawer-body" autocomplete="off">
+    <h3 class="form-h"><svg><use href="#i-mail"/></svg>New message</h3>
+    <div class="grid2">
+      <label>To<select id="mTo"><option value="all">All customers</option><option value="due">Customers who need an update</option><option value="one">One customer</option></select></label>
+      <label>Type<select id="mKind"><option value="notice">Notice</option><option value="update">Update notice (with Update button)</option></select></label>
+    </div>
+    <label id="mOneWrap" hidden>Customer<select id="mOne"></select></label>
+    <label>Title (English)<input id="mTitleEn" required maxlength="120"></label>
+    <label>Title (Arabic)<input id="mTitleAr" required maxlength="120" dir="rtl"></label>
+    <label>Text (English)<textarea id="mBodyEn" rows="3" maxlength="1000"></textarea></label>
+    <label>Text (Arabic)<textarea id="mBodyAr" rows="3" maxlength="1000" dir="rtl"></textarea></label>
+    <label>Show until<input id="mUntil" type="date" required></label>
+    <p class="hint" id="mHint"></p>
+    <p class="error" id="msgErr" role="alert"></p>
+    <h3 class="form-h"><svg><use href="#i-clock"/></svg>Sent</h3>
+    <div id="msgList"></div>
+  </form>
+  <div class="drawer-foot"><span class="spacer"></span><button class="ghost" type="button" id="msgCancel">Close</button><button class="primary" type="submit" form="formMsg" id="msgSend">Send</button></div>
+</aside>
 
 <!-- Activate / review a request / renew / change / move / AMC -->
 <aside class="drawer" id="drawer" aria-labelledby="drawerTitle" role="dialog" hidden>

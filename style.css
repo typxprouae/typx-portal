@@ -632,3 +632,13 @@ body.sheet-open .toast { bottom: calc(var(--safe-b) + 90px); }
   .mgroup summary, .mods .every { padding-left: 12px; padding-right: 12px; gap: 10px; }
   .mitems { padding-left: 33px; padding-right: 12px; }
 }
+
+/* Customers: version, last seen, messages (2.43) */
+.msg-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; }
+.msg-bar button { display: inline-flex; align-items: center; gap: 6px; }
+.msg-bar svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.ver-due { display: inline-block; padding: 1px 8px; border-radius: 999px; background: #fff4e0; color: #9a5b00; font-weight: 600; font-size: 12px; }
+.seen-old { color: var(--ink-3, #888); }
+.msg-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 10px 0; border-bottom: 0.5px solid var(--line); font-size: 13px; }
+.msg-item small { display: block; color: var(--ink-3, #888); }
+.msg-item.off { opacity: 0.55; }

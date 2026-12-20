@@ -48,6 +48,13 @@
   let idleTimer = 0, pollTimer = 0, fastTimer = 0;
   let syncedAt = 0;
   const usageCache = new Map();
+  // Daily check-ins (2.43): the newest sealed usage report of each installation, by installation id and by issue.
+  let checkins = { byInstall: new Map(), byIssue: new Map() };
+  const checkinOpened = new Map();
+  let latestVer = null; // newest TypX Pro release (typx-download)
+  let messages = []; // messages/*.json in typx-activation
+  const DOWNLOAD_REPO = "typxprouae/typx-download";
+  const NOT_SEEN_DAYS = 3;
   const token = () => secrets && secrets.gh;
 
   /* ---------- helpers ---------- */
@@ -476,6 +483,7 @@
     await Promise.all([loadCustomers(), loadInboxCfg(), loadCatalog()]);
     renderView();
     await loadRequests();
+    await Promise.all([loadCheckins(), loadLatest(), loadMessages()]);
     loaded = true;
     syncedAt = Date.now();
     $("sync").textContent = "Live · updated just now";
@@ -488,6 +496,7 @@
     try {
       await loadCustomers(true);
       await loadRequests();
+      await Promise.all([loadCheckins(), loadLatest(), loadMessages()]);
       syncedAt = Date.now();
       renderView();
       watchSigning();
@@ -532,7 +541,7 @@
     }
   }
 
-  const TABS = [["all", "All"], ["attention", "Needs attention"], ["problem", "Problem"], ["active", "Active"], ["lifetime", "Lifetime"], ["amcDue", "AMC due"], ["amcExpired", "AMC expired"], ["noAmc", "No AMC"], ["expiring", "Expiring soon"], ["grace", "In grace"], ["expired", "Expired"], ["suspended", "Suspended"], ["pending", "Signing"]];
+  const TABS = [["all", "All"], ["attention", "Needs attention"], ["problem", "Problem"], ["active", "Active"], ["lifetime", "Lifetime"], ["amcDue", "AMC due"], ["amcExpired", "AMC expired"], ["noAmc", "No AMC"], ["expiring", "Expiring soon"], ["grace", "In grace"], ["expired", "Expired"], ["suspended", "Suspended"], ["pending", "Signing"], ["updateDue", "Update due"], ["notSeen", "Not seen"]];
   /** Every filter a customer falls under (a customer can be Lifetime and AMC due at once). */
   function keysOf(c) {
     const st = statusOf(c.a).key, amc = amcOf(c.a).key;
@@ -542,6 +551,9 @@
     if (amc === "due") k.add("amcDue");
     if (amc === "expired") k.add("amcExpired");
     if (amc === "none") k.add("noAmc");
+    const ci = checkinOf(c);
+    if (ci && updateDue(ci.app)) k.add("updateDue");
+    if (ci && notSeen(ci)) k.add("notSeen");
     return k;
   }
   const chip = (label, n, on, onclick) => el("button", { type: "button", role: "tab", "aria-selected": String(on), onclick }, label, n == null ? null : el("span", { class: "n", text: String(n) }));
@@ -579,12 +591,22 @@
       el("div", { class: "life-top" }, el("span", { class: "d", text: `Until ${fmt(a.amcEnd)}` }), el("span", { class: `left a-${m.key}-text`, text: leftText })),
       el("div", { class: "track" }, bar(`a-${m.key}`, pct)));
   }
+  function versionCell(ci) {
+    if (!ci || !ci.app) return el("td", { "data-l": "Version", class: "muted", text: "—" });
+    return el("td", { "data-l": "Version" }, updateDue(ci.app) ? el("span", { class: "ver-due", title: `Latest is ${latestVer}`, text: ci.app }) : el("span", { text: ci.app }));
+  }
+  function seenCell(ci) {
+    if (!ci) return el("td", { "data-l": "Last seen", class: "muted", text: "Not reported" });
+    return el("td", { "data-l": "Last seen", class: notSeen(ci) ? "seen-old" : "", title: fmtTime(ci.seen || ci.at), text: ago(ci.seen || ci.at) });
+  }
   function row(c) {
     const a = c.a, st = statusOf(a);
     const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
     return el("tr", { onclick: () => openCustomer(c), tabindex: "0", onkeydown: (e) => { if (e.key === "Enter") openCustomer(c); } },
       el("td", { class: "who", "data-l": "Customer" }, el("b", { text: a.licensee || "—" }), el("span", { class: "code", text: `${c.code} · ${a.edition === "premium" ? "Premium" : "Standard"}` })),
       el("td", { "data-l": "Status" }, pill(st)),
+      versionCell(checkinOf(c)),
+      seenCell(checkinOf(c)),
       el("td", { "data-l": "Licence" }, lifeCell(a, st)),
       el("td", { "data-l": "AMC" }, amcCell(a)),
       el("td", { class: "num", "data-l": "Users", text: unlimited(a.maxUsers) }),
@@ -595,6 +617,150 @@
         el("button", { type: "button", onclick: stop(() => openDrawer("change", c)) }, "Change")));
   }
   $("search").addEventListener("input", () => { page = 1; render(); });
+
+  /* ---------- check-ins, latest release, messages (2.43) ---------- */
+  /** "2.43.1" vs "2.43.0": positive when a is newer (same rule as TypX Pro). */
+  function cmpVer(a, b) {
+    const p = (s) => ((String(s || "").match(/\d+(\.\d+)*/) || ["0"])[0]).split(".").map(Number);
+    const x = p(a), y = p(b);
+    for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; }
+    return 0;
+  }
+  const updateDue = (v) => !!(latestVer && v && cmpVer(v, latestVer) < 0);
+  const notSeen = (ci) => Date.now() - Date.parse(ci.seen || ci.at || 0) > NOT_SEEN_DAYS * 86400e3;
+  function checkinOf(c) {
+    const t = trialOf(c);
+    return (c.installId && checkins.byInstall.get(c.installId)) || (t && checkins.byIssue.get(t.number)) || null;
+  }
+  /**
+   * Every installation's newest check-in in a few calls: the whole inbox's comments updated in the last 35 days
+   * (newest first), not one call per customer. Each sealed report is opened once (kept by comment and update time).
+   */
+  async function loadCheckins() {
+    if (!inboxOpen()) return;
+    const since = new Date(Date.now() - 35 * 86400e3).toISOString();
+    const byInstall = new Map(), byIssue = new Map();
+    try {
+      for (let page = 1; page <= 10; page++) {
+        const part = (await gh(`/repos/${INBOX_REPO}/issues/comments?sort=updated&direction=desc&since=${since}&per_page=100&page=${page}`)) || [];
+        for (const cm of part) {
+          const m = /```typx-usage\n([\s\S]*?)\n```/.exec(cm.body || "");
+          if (!m) continue;
+          const key = `${cm.id}:${cm.updated_at}`;
+          let u = checkinOpened.get(key);
+          if (u === undefined) {
+            try { u = await openSealed(JSON.parse(m[1])); } catch { u = null; }
+            checkinOpened.set(key, u);
+          }
+          if (!u) continue;
+          const issue = Number(String(cm.issue_url || "").split("/").pop());
+          u = { ...u, seen: u.seen || u.at || cm.updated_at };
+          if (issue && !byIssue.has(issue)) byIssue.set(issue, u);
+          if (u.installId && !byInstall.has(u.installId)) byInstall.set(u.installId, u);
+        }
+        if (part.length < 100) break;
+      }
+      checkins = { byInstall, byIssue };
+    } catch { /* keep the last list */ }
+  }
+  /** Newest release on typx-download (its tag, e.g. v2.43.0). */
+  async function loadLatest() {
+    try {
+      let r = await gh(`/repos/${DOWNLOAD_REPO}/releases/latest`).catch(() => null);
+      if (!r) r = await fetch(`${API}/repos/${DOWNLOAD_REPO}/releases/latest`).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+      const v = r && /(\d+\.\d+\.\d+)/.exec(r.tag_name || r.name || "");
+      if (v) latestVer = v[1];
+    } catch { /* unknown: nobody is marked as due */ }
+    const info = $("latestInfo");
+    if (info) info.textContent = latestVer ? `Latest TypX Pro: ${latestVer}` : "";
+  }
+  async function loadMessages() {
+    try {
+      const list = (await gh(`/repos/${REPO}/contents/messages`)) || [];
+      const files = list.filter((f) => f.type === "file" && f.name.endsWith(".json"));
+      messages = (await Promise.all(files.map(async (f) => {
+        const r = await readFile(f.path).catch(() => null);
+        try { return r ? { path: f.path, sha: r.sha, m: JSON.parse(r.text) } : null; } catch { return null; }
+      }))).filter(Boolean).sort((x, y) => String(y.m.createdAt).localeCompare(String(x.m.createdAt)));
+    } catch { messages = []; }
+  }
+  const addDays = (d, n) => new Date(Date.parse(d + "T00:00:00Z") + n * 86400e3).toISOString().slice(0, 10);
+  function toText(m) {
+    if (m.to === "all") return "All customers";
+    if (m.to && m.to.below) return `Older than ${m.to.below}`;
+    return (m.to && m.to.customer) || "One customer";
+  }
+  function renderMsgList() {
+    const now = today();
+    $("msgList").replaceChildren(...(messages.length ? messages.slice(0, 30).map((x) => {
+      const m = x.m, live = !m.withdrawn && m.expiresAt >= now;
+      return el("div", { class: `msg-item${live ? "" : " off"}` },
+        el("div", {}, el("b", { text: m.titleEn }), el("small", { text: `${m.kind === "update" ? "Update notice" : "Notice"} · ${toText(m)} · ${fmt(m.createdAt)} → ${fmt(m.expiresAt)}${m.withdrawn ? " · withdrawn" : !live ? " · ended" : ""}` })),
+        live ? el("button", { type: "button", class: "ghost danger-text", onclick: () => withdraw(x) }, "Withdraw") : null);
+    }) : [el("p", { class: "muted small", text: "No messages sent yet." })]));
+  }
+  function syncMsgForm() {
+    const to = $("mTo").value, kind = $("mKind").value;
+    $("mOneWrap").hidden = to !== "one";
+    const n = to === "all" ? customers.length : to === "due" ? customers.filter((c) => { const ci = checkinOf(c); return ci && updateDue(ci.app); }).length : 1;
+    $("mHint").textContent = (to === "due" && !latestVer ? "The latest release is not known yet. " : "") + (kind === "update" ? `TypX Pro shows an Update button (to ${latestVer || "the latest release"}); the update itself is still checked against the signed release file. ` : "") + (to === "one" ? "" : `About ${n} customer${n === 1 ? "" : "s"} now; installations that are offline see it when they come online, until the date above.`);
+  }
+  function openMessages(c = null) {
+    $("msgErr").textContent = "";
+    $("formMsg").reset();
+    $("mUntil").value = addDays(today(), 14);
+    const opts = customers.filter((x) => x.installId).sort((x, y) => String(x.a.licensee).localeCompare(String(y.a.licensee)));
+    $("mOne").replaceChildren(...opts.map((x) => el("option", { value: x.path, text: `${x.a.licensee || "—"} · ${x.code}` })));
+    if (c) { $("mTo").value = "one"; $("mOne").value = c.path; }
+    syncMsgForm();
+    renderMsgList();
+    $("msgSend").disabled = false;
+    openSheet("msgDrawer");
+  }
+  for (const id of ["mTo", "mKind"]) $(id).addEventListener("change", syncMsgForm);
+  $("btnMessages").addEventListener("click", () => openMessages());
+  $("formMsg").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("msgErr").textContent = "";
+    const toSel = $("mTo").value, kind = $("mKind").value;
+    let to;
+    if (toSel === "all") to = "all";
+    else if (toSel === "due") { if (!latestVer) { $("msgErr").textContent = "The latest release is not known, so customers who need an update cannot be found."; return; } to = { below: latestVer }; }
+    else {
+      const c = customers.find((x) => x.path === $("mOne").value);
+      if (!c || !c.installId) { $("msgErr").textContent = "Choose a customer (with an installation)."; return; }
+      to = { installId: c.installId, customer: `${c.a.licensee || ""} · ${c.code}` };
+    }
+    if (kind === "update" && !latestVer) { $("msgErr").textContent = "The latest release is not known yet."; return; }
+    const until = $("mUntil").value;
+    if (!until || until < today()) { $("msgErr").textContent = "Choose a date from today on."; return; }
+    const id = `${today().replace(/-/g, "")}-${Math.random().toString(36).slice(2, 8)}`;
+    const m = { v: 1, id, kind, to, titleEn: $("mTitleEn").value.trim(), titleAr: $("mTitleAr").value.trim(), bodyEn: $("mBodyEn").value.trim(), bodyAr: $("mBodyAr").value.trim(), version: kind === "update" ? latestVer : undefined, createdAt: new Date().toISOString(), expiresAt: until };
+    if (!m.titleEn || !m.titleAr) { $("msgErr").textContent = "Write the title in English and Arabic."; return; }
+    $("msgSend").disabled = true;
+    try {
+      await writeFile(`messages/${id}.json`, JSON.stringify(m, null, 2) + "\n", `Message: ${m.titleEn.slice(0, 60)}`);
+      await loadMessages();
+      renderMsgList();
+      $("formMsg").reset();
+      $("mUntil").value = addDays(today(), 14);
+      syncMsgForm();
+      toast("Sent. GitHub signs it in about a minute; TypX Pro shows it within the hour.");
+    } catch (err) {
+      $("msgErr").textContent = err.message;
+    } finally { $("msgSend").disabled = false; }
+  });
+  async function withdraw(x) {
+    if (!confirm(`Withdraw "${x.m.titleEn}"? It disappears from TypX Pro within the hour.`)) return;
+    try {
+      const cur = await readFile(x.path);
+      const m = { ...JSON.parse(cur.text), withdrawn: true, withdrawnAt: new Date().toISOString() };
+      await writeFile(x.path, JSON.stringify(m, null, 2) + "\n", `Withdraw message ${m.id}`, cur.sha);
+      await loadMessages();
+      renderMsgList();
+      toast("Withdrawn");
+    } catch (err) { $("msgErr").textContent = err.message; }
+  }
 
   /* ---------- home ---------- */
   function renderHome() {
@@ -697,6 +863,8 @@
 
   /* ---------- one customer: configuration, modules, history ---------- */
   async function usageOf(c) {
+    const ci = checkinOf(c);
+    if (ci) return ci;
     const t = trialOf(c);
     if (!t || !inboxOpen()) return null;
     if (usageCache.has(t.number)) return usageCache.get(t.number);
@@ -736,6 +904,7 @@
       btn("Change", () => openDrawer("change", c), "edit"),
       btn("New PC", () => openDrawer("move", c), "swap"),
       btn("Copy key", () => copyKey(c), "copy"),
+      btn("Message", () => openMessages(c), "mail"),
       a.suspended ? btn("Resume", () => setSuspended(c, false), "play") : btn("Suspend", () => setSuspended(c, true), "pause", "danger"));
     const problem = st.key === "problem" ? el("div", { class: "issue fail" }, el("b", { text: "GitHub could not issue the key. " }), a.signError.message, " Fix it with Change, then save again.")
       : st.key === "pending" ? el("div", { class: "issue" }, el("span", { class: "spinner" }), "GitHub is signing the new key. This page updates by itself.") : null;
@@ -951,7 +1120,7 @@
     if (!matchMedia("(pointer: coarse)").matches) (needCode && !$("fReq").value ? $("fReq") : mode === "amc" ? $("fAmcEnd") : $("fName")).focus();
   }
   /** Sheets (side panels on a laptop): Back, Escape, the scrim, swipe down or Close/Done all close them. */
-  const sheetOpen = () => !$("drawer").hidden || !$("inbox").hidden;
+  const sheetOpen = () => !$("drawer").hidden || !$("inbox").hidden || !$("msgDrawer").hidden;
   function openSheet(id) {
     $("scrim").hidden = false;
     const s = $(id);
@@ -962,7 +1131,7 @@
   }
   function closeDrawers(fromBack = false) {
     const was = sheetOpen();
-    for (const id of ["drawer", "inbox", "scrim"]) $(id).hidden = true;
+    for (const id of ["drawer", "inbox", "msgDrawer", "scrim"]) $(id).hidden = true;
     document.body.classList.remove("sheet-open");
     editing = null;
     if (was && !fromBack && history.state && history.state.sheet) history.back();
@@ -985,7 +1154,7 @@
   }
   $("btnNew").addEventListener("click", () => openDrawer("new"));
   $("launchNew").addEventListener("click", () => openDrawer("new"));
-  for (const id of ["drawerClose", "drawerCancel", "inboxClose", "inboxCancel", "scrim"]) $(id).addEventListener("click", () => closeDrawers());
+  for (const id of ["drawerClose", "drawerCancel", "inboxClose", "inboxCancel", "msgClose", "msgCancel", "scrim"]) $(id).addEventListener("click", () => closeDrawers());
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeDrawers(); $("menu").hidden = true; } });
   $("drawerReject").addEventListener("click", async () => {
     if (!editing || !editing.req) return;
