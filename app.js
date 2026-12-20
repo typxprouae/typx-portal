@@ -745,13 +745,13 @@
       $("formMsg").reset();
       $("mUntil").value = addDays(today(), 14);
       syncMsgForm();
-      toast("Sent. GitHub signs it in about a minute; TypX Pro shows it within the hour.");
+      toast("Sent. GitHub signs it in about a minute; TypX Pro 2.43.1 and later show it within about 5 minutes (2.43.0 within the hour).");
     } catch (err) {
       $("msgErr").textContent = err.message;
     } finally { $("msgSend").disabled = false; }
   });
   async function withdraw(x) {
-    if (!confirm(`Withdraw "${x.m.titleEn}"? It disappears from TypX Pro within the hour.`)) return;
+    if (!confirm(`Withdraw "${x.m.titleEn}"? It disappears from TypX Pro within a few minutes (2.43.0: within the hour).`)) return;
     try {
       const cur = await readFile(x.path);
       const m = { ...JSON.parse(cur.text), withdrawn: true, withdrawnAt: new Date().toISOString() };
